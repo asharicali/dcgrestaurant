@@ -1,0 +1,7 @@
+{
+  "name": "Dagat Cusina Gubat Official",
+  "description": "A rustic, native Filipino restaurant website and booking system featuring a tropical aesthetic, digital menu, and multi-step reservation flow.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
