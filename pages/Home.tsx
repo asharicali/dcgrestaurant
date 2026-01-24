@@ -93,6 +93,19 @@ const MagicTrail: React.FC = () => {
   return <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none z-10 opacity-70" />;
 };
 
+const Cloud: React.FC<{ speed: 'slow' | 'medium' | 'fast'; top: string; delay?: string }> = ({ speed, top, delay }) => {
+  const speedClass = speed === 'slow' ? 'animate-cloud-slow' : speed === 'medium' ? 'animate-cloud-medium' : 'animate-cloud-fast';
+  return (
+    <div className={`${speedClass} absolute w-96 h-auto pointer-events-none`} style={{ top, animationDelay: delay }}>
+      <svg viewBox="0 0 200 100">
+        <ellipse cx="40" cy="60" rx="30" ry="20" fill="white" />
+        <ellipse cx="80" cy="50" rx="50" ry="35" fill="white" />
+        <ellipse cx="130" cy="65" rx="40" ry="25" fill="white" />
+      </svg>
+    </div>
+  );
+};
+
 const Home: React.FC = () => {
   const navigate = useNavigate();
   const [upcomingEvents, setUpcomingEvents] = useState<EventPost[]>([]);
@@ -112,23 +125,54 @@ const Home: React.FC = () => {
     loadLiveContent();
   }, []);
 
+  // Seamless Tiling Wave Path: Starts and Ends at Y=160
+  const wavePath = "M0,160 C360,60 1080,260 1440,160 V320 H0 Z";
+
   return (
     <div className="overflow-hidden">
       <section className="relative h-[90vh] flex items-center justify-center text-center px-4 overflow-hidden">
+        {/* Hero Background with Sky Pulse */}
         <div className="absolute inset-0 animate-sky z-0 overflow-hidden">
            <MagicTrail />
-           <div className="absolute inset-0 pointer-events-none">
-              <svg className="animate-cloud-slow absolute w-96 h-auto" style={{top: '5%', left: '-10%'}} viewBox="0 0 200 100"><ellipse cx="40" cy="60" rx="30" ry="20" fill="white" /><ellipse cx="80" cy="50" rx="50" ry="35" fill="white" /><ellipse cx="130" cy="65" rx="40" ry="25" fill="white" /></svg>
-           </div>
-           <div className="absolute bottom-0 left-0 w-full h-[30%] opacity-30 pointer-events-none">
-             <svg viewBox="0 0 1440 320" preserveAspectRatio="none" className="w-full h-full"><path fill="#166534" d="M0,280 C200,260 400,290 720,270 C1000,250 1200,280 1440,260 L1440,320 L0,320 Z"></path></svg>
+           {/* 3 Clouds moving from left to right */}
+           <Cloud speed="slow" top="10%" delay="0s" />
+           <Cloud speed="medium" top="25%" delay="-20s" />
+           <Cloud speed="fast" top="45%" delay="-40s" />
+           
+           {/* Layered Smooth Marquee Waves */}
+           <div className="absolute bottom-0 left-0 w-full h-[40%] pointer-events-none">
+             {/* Back Layer - Slow & Light */}
+             <div className="absolute bottom-0 left-0 w-full h-full opacity-10">
+               <div className="flex w-[200%] h-full animate-marquee-wave">
+                  <svg viewBox="0 0 1440 320" preserveAspectRatio="none" className="w-1/2 h-full" shapeRendering="geometricPrecision">
+                    <path fill="#166534" d={wavePath} />
+                  </svg>
+                  <svg viewBox="0 0 1440 320" preserveAspectRatio="none" className="w-1/2 h-full" shapeRendering="geometricPrecision">
+                    <path fill="#166534" d={wavePath} />
+                  </svg>
+               </div>
+             </div>
+             {/* Front Layer - Fast & Vibrant */}
+             <div className="absolute bottom-0 left-0 w-full h-[80%] opacity-20">
+               <div className="flex w-[200%] h-full animate-marquee-wave-fast">
+                  <svg viewBox="0 0 1440 320" preserveAspectRatio="none" className="w-1/2 h-full" shapeRendering="geometricPrecision">
+                    <path fill="#166534" d={wavePath} />
+                  </svg>
+                  <svg viewBox="0 0 1440 320" preserveAspectRatio="none" className="w-1/2 h-full" shapeRendering="geometricPrecision">
+                    <path fill="#166534" d={wavePath} />
+                  </svg>
+               </div>
+             </div>
            </div>
         </div>
 
         <div className="relative z-10 max-w-4xl">
           <div className="mb-6 inline-block">
-             <div className="w-24 h-24 bg-[#facc15] rounded-full mx-auto mb-4 flex items-center justify-center shadow-lg float-animation">
-                <svg className="w-12 h-12 text-[#3d2b1f]" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" /></svg>
+             {/* Sun Icon: Circulating animation on hover */}
+             <div className="w-24 h-24 bg-[#facc15] rounded-full mx-auto mb-4 flex items-center justify-center shadow-lg float-animation sun-hover-rotate transition-transform duration-500 cursor-pointer">
+                <svg className="w-12 h-12 text-[#3d2b1f]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M12 8a4 4 0 100 8 4 4 0 000-8z" />
+                </svg>
              </div>
              <span className="uppercase tracking-[0.5em] font-bold text-[#166534] text-sm">Welcome to</span>
           </div>

@@ -9,19 +9,25 @@ const Menu: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [showOnlyAvailable, setShowOnlyAvailable] = useState(false);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [dbCategories, setDbCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const fetchMenu = async () => {
+    const fetchData = async () => {
       try {
-        const { data, error } = await supabase
-          .from('menu_items')
-          .select('*')
-          .order('name', { ascending: true });
+        const [menuRes, catRes] = await Promise.all([
+          supabase.from('menu_items').select('*').order('name', { ascending: true }),
+          supabase.from('categories').select('name').eq('type', 'menu').order('name')
+        ]);
 
-        if (error) throw error;
-        // If DB is empty, use Mock data as fallback
-        setMenuItems(data && data.length > 0 ? data : (MOCK_MENU as any));
+        if (menuRes.error) throw menuRes.error;
+        
+        // Use database data or fallback to MOCK/Constants
+        setMenuItems(menuRes.data && menuRes.data.length > 0 ? menuRes.data : (MOCK_MENU as any));
+        
+        if (!catRes.error && catRes.data) {
+          setDbCategories(catRes.data.map(c => c.name));
+        }
       } catch (err) {
         console.error('Fetch Error:', err);
         setMenuItems(MOCK_MENU as any);
@@ -29,8 +35,11 @@ const Menu: React.FC = () => {
         setLoading(false);
       }
     };
-    fetchMenu();
+    fetchData();
   }, []);
+
+  // Merge default categories with DB categories for the filter bar
+  const allCategories = [...new Set(['All', ...CATEGORIES.filter(c => c !== 'All'), ...dbCategories])];
 
   const filteredItems = useMemo(() => {
     return menuItems.filter(item => {
@@ -53,7 +62,7 @@ const Menu: React.FC = () => {
 
         <div className="flex flex-col md:flex-row gap-6 mb-12 items-center justify-between">
            <div className="w-full md:w-auto overflow-x-auto no-scrollbar flex space-x-2 pb-2">
-              {CATEGORIES.map(cat => (
+              {allCategories.map(cat => (
                 <button key={cat} onClick={() => setActiveCategory(cat)} className={`whitespace-nowrap px-6 py-2.5 rounded-full font-bold text-[10px] uppercase tracking-widest transition-all shadow-sm ${activeCategory === cat ? 'bg-[#3d2b1f] text-[#facc15]' : 'bg-white text-[#3d2b1f]/60 hover:bg-[#3d2b1f]/5'}`}>
                   {cat}
                 </button>

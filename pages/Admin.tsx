@@ -1,28 +1,15 @@
 
-import React, { useState, useEffect, useRef, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import { Reservation, ReservationStatus, MenuItem, EventPost, GalleryImage, Review } from '../types';
-import { WHITELISTED_USERS, CATEGORIES, GALLERY_CATEGORIES, WhitelistedUser, UserRole } from '../constants';
+import { CATEGORIES, GALLERY_CATEGORIES, UserRole, WhitelistedUser } from '../constants';
 import { supabase } from '../supabaseClient';
 import { ToastContext } from '../App';
 
 type AdminTab = 'Reservations' | 'Menu' | 'Events' | 'Gallery' | 'Reviews' | 'Settings';
 
-// Master credentials hidden in the code
 const MASTER_ACCOUNTS = [
-  { 
-    username: 'dagat_admin', 
-    password: 'DagatMaster2024!', 
-    role: UserRole.ADMIN, 
-    name: 'Main Admin',
-    email: 'admin@dagatcusina.com'
-  },
-  { 
-    username: 'dagat_manager', 
-    password: 'StaffDagat2024', 
-    role: UserRole.MANAGER, 
-    name: 'Shift Manager',
-    email: 'manager@dagatcusina.com'
-  }
+  { username: 'dagat_admin', password: 'DagatMaster2024!', role: UserRole.ADMIN, name: 'Main Admin' },
+  { username: 'dagat_manager', password: 'StaffDagat2024', role: UserRole.MANAGER, name: 'Shift Manager' }
 ];
 
 const Admin: React.FC = () => {
@@ -33,19 +20,18 @@ const Admin: React.FC = () => {
   const [events, setEvents] = useState<EventPost[]>([]);
   const [galleryItems, setGalleryItems] = useState<GalleryImage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [dynamicMenuCategories, setDynamicMenuCategories] = useState<string[]>([]);
-  const [dynamicGalleryCategories, setDynamicGalleryCategories] = useState<string[]>([]);
+  
+  const [dbCategories, setDbCategories] = useState<{id: string, name: string, type: string}[]>([]);
+  const [categoriesTableMissing, setCategoriesTableMissing] = useState(false);
   
   const [user, setUser] = useState<WhitelistedUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Login Form State
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState(false);
   
-  // Modals & Editing
   const [modalType, setModalType] = useState<'menu' | 'event' | 'gallery' | 'review' | 'category' | null>(null);
   const [editingItem, setEditingItem] = useState<any>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -57,89 +43,95 @@ const Admin: React.FC = () => {
     const savedUser = localStorage.getItem('dcg_admin_session');
     if (savedUser) setUser(JSON.parse(savedUser));
     setIsLoading(false);
-    fetchAll();
+    if (savedUser) fetchAll();
   }, []);
 
   const fetchCategories = async () => {
     try {
       const { data, error } = await supabase.from('categories').select('*').order('name');
-      if (error) throw error;
-      
-      const menuCats = data.filter((c: any) => c.type === 'menu').map((c: any) => c.name);
-      const galleryCats = data.filter((c: any) => c.type === 'gallery').map((c: any) => c.name);
-      
-      setDynamicMenuCategories(menuCats.length > 0 ? menuCats : CATEGORIES.filter(c => c !== 'All'));
-      setDynamicGalleryCategories(galleryCats.length > 0 ? galleryCats : GALLERY_CATEGORIES);
+      if (error) {
+        if (error.code === 'PGRST204' || error.code === 'PGRST205' || error.message.toLowerCase().includes('not found')) {
+          setCategoriesTableMissing(true);
+        }
+        throw error;
+      }
+      setCategoriesTableMissing(false);
+      setDbCategories(data || []);
     } catch (err) {
-      setDynamicMenuCategories(CATEGORIES.filter(c => c !== 'All'));
-      setDynamicGalleryCategories(GALLERY_CATEGORIES);
+      console.error("Categories fetch failed:", err);
     }
   };
 
   const fetchAll = async () => {
     setIsRefreshing(true);
     try {
-      const { data: b } = await supabase.from('bookings').select('*').order('created_at', { ascending: false });
-      const { data: m } = await supabase.from('menu_items').select('*').order('name');
-      const { data: e } = await supabase.from('events').select('*').order('date', { ascending: false });
-      const { data: g } = await supabase.from('gallery').select('*').order('id', { ascending: false });
-      const { data: r } = await supabase.from('reviews').select('*').order('date', { ascending: false });
+      const [b, m, e, g, r] = await Promise.all([
+        supabase.from('bookings').select('*').order('created_at', { ascending: false }),
+        supabase.from('menu_items').select('*').order('name'),
+        supabase.from('events').select('*').order('date', { ascending: false }),
+        supabase.from('gallery').select('*').order('id', { ascending: false }),
+        supabase.from('reviews').select('*').order('date', { ascending: false })
+      ]);
 
-      if (b) setBookings(b || []);
-      if (m) setMenuItems(m || []);
-      if (e) setEvents(e || []);
-      if (g) setGalleryItems(g || []);
-      if (r) setReviews(r || []);
-      
       await fetchCategories();
+
+      if (b.data) setBookings(b.data);
+      if (m.data) setMenuItems(m.data);
+      if (e.data) setEvents(e.data);
+      if (g.data) setGalleryItems(g.data);
+      if (r.data) setReviews(r.data);
     } catch (err) {
-      console.error("Supabase Admin Fetch Error:", err);
+      console.error("Bulk fetch failed:", err);
     } finally {
       setIsRefreshing(false);
     }
   };
 
-  const isAdmin = user?.role === UserRole.ADMIN;
+  const menuCats = [...new Set([
+    ...CATEGORIES.filter(c => c !== 'All'), 
+    ...dbCategories.filter(c => c.type === 'menu').map(c => c.name)
+  ])];
+  
+  const galleryCats = [...new Set([
+    ...GALLERY_CATEGORIES, 
+    ...dbCategories.filter(c => c.type === 'gallery').map(c => c.name)
+  ])];
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    setLoginError(false);
-    
-    const account = MASTER_ACCOUNTS.find(
-      acc => acc.username === loginUsername && acc.password === loginPassword
-    );
-
+    const account = MASTER_ACCOUNTS.find(acc => acc.username === loginUsername && acc.password === loginPassword);
     if (account) {
-      const sessionUser = { 
-        email: account.email, 
-        role: account.role, 
-        name: account.name 
-      };
+      const sessionUser = { email: `${account.username}@dagat.com`, role: account.role, name: account.name };
       setUser(sessionUser);
       localStorage.setItem('dcg_admin_session', JSON.stringify(sessionUser));
       showToast(`Welcome back, ${account.name}`, 'success');
       fetchAll();
     } else {
       setLoginError(true);
-      showToast("Access Denied: Wrong Credentials", 'error');
-      // Reset error state after animation
+      showToast("Access Denied", 'error');
       setTimeout(() => setLoginError(false), 500);
     }
   };
 
-  const updateReservationStatus = async (id: string, status: ReservationStatus) => {
-    const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
-    if (!error) {
-      showToast(`Status updated to ${status}`, 'success');
-      fetchAll();
+  const deleteItem = async (table: string, id: string) => {
+    if (!confirm('Permanently delete this item?')) return;
+    const { error } = await supabase.from(table).delete().eq('id', id);
+    if (!error) { 
+      showToast("Item removed", 'success'); 
+      fetchAll(); 
     } else {
       showToast(error.message, 'error');
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      // Manage 50MB Limit: Warn if file is over 1MB
+      if (file.size > 1024 * 1024) {
+        showToast("File exceeds 1MB. Please compress it to save storage space.", "error");
+        return;
+      }
       setSelectedFile(file);
       const reader = new FileReader();
       reader.onloadend = () => setPreviewImage(reader.result as string);
@@ -149,89 +141,81 @@ const Admin: React.FC = () => {
 
   const uploadImage = async (file: File): Promise<string> => {
     const fileExt = file.name.split('.').pop();
-    const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`;
-    const filePath = `uploads/${fileName}`;
+    const fileName = `${Math.random().toString(36).substring(2)}-${Date.now()}.${fileExt}`;
+    const filePath = `${fileName}`;
 
+    // Note: Bucket name changed to 'assets' to match user's provided SQL script
     const { error: uploadError } = await supabase.storage
       .from('assets')
-      .upload(filePath, file, {
-        cacheControl: '3600',
-        upsert: false
-      });
+      .upload(filePath, file);
 
     if (uploadError) {
-      throw new Error("Storage Error: Failed to upload image.");
+      throw new Error(`Upload failed: ${uploadError.message}. Make sure 'assets' bucket exists.`);
     }
 
-    const { data } = supabase.storage.from('assets').getPublicUrl(filePath);
-    return data.publicUrl;
+    const { data: { publicUrl } } = supabase.storage
+      .from('assets')
+      .getPublicUrl(filePath);
+
+    return publicUrl;
   };
 
   const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!isAdmin) {
-      showToast("Only Admins can modify content", 'error');
-      return;
-    }
-    
     setIsSaving(true);
     const fd = new FormData(e.currentTarget);
-    const tableMap: Record<string, string> = {
-      'menu': 'menu_items',
-      'event': 'events',
-      'gallery': 'gallery',
-      'review': 'reviews',
-      'category': 'categories'
+    const tableMap: Record<string, string> = { 
+      menu: 'menu_items', 
+      event: 'events', 
+      gallery: 'gallery', 
+      review: 'reviews', 
+      category: 'categories' 
     };
-    
-    const table = tableMap[modalType || ''];
-    if (!table) {
-        setIsSaving(false);
-        return;
-    }
+    const table = tableMap[modalType!];
     
     try {
       let finalImageUrl = previewImage;
+
       if (selectedFile) {
         finalImageUrl = await uploadImage(selectedFile);
       }
-      
+
       let item: any = {};
       if (modalType === 'menu') {
-        item = {
-          name: fd.get('name'),
-          description: fd.get('description'),
-          price: Number(fd.get('price')),
-          category: fd.get('category'),
-          image: finalImageUrl,
-          is_available: true
+        item = { 
+          name: fd.get('name'), 
+          price: Number(fd.get('price')), 
+          category: fd.get('category'), 
+          description: fd.get('description'), 
+          image: finalImageUrl || 'https://images.unsplash.com/photo-1519708227418-c8fd9a32b7a2',
+          is_available: true 
+        };
+      } else if (modalType === 'category') {
+        item = { 
+          name: fd.get('name'), 
+          type: fd.get('type') 
         };
       } else if (modalType === 'event') {
-        item = {
-          title: fd.get('title'),
-          date: fd.get('date'),
-          description: fd.get('description'),
-          image: finalImageUrl,
-          is_upcoming: true
+        item = { 
+          title: fd.get('title'), 
+          date: fd.get('date'), 
+          description: fd.get('description'), 
+          image: finalImageUrl || 'https://images.unsplash.com/photo-1514525253361-bee8718a74a2',
+          is_upcoming: true 
         };
       } else if (modalType === 'gallery') {
-        item = {
-          src: finalImageUrl,
-          category: fd.get('category'),
-          caption: fd.get('caption')
+        item = { 
+          caption: fd.get('caption'), 
+          category: fd.get('category'), 
+          src: finalImageUrl || (editingItem ? editingItem.src : 'https://picsum.photos/seed/dagat/800/800') 
         };
       } else if (modalType === 'review') {
         item = {
           name: fd.get('name'),
           rating: Number(fd.get('rating')),
           comment: fd.get('comment'),
-          date: new Date().toISOString().split('T')[0],
-          image: finalImageUrl
-        };
-      } else if (modalType === 'category') {
-        item = {
-          name: fd.get('name'),
-          type: fd.get('type')
+          image: finalImageUrl || null,
+          date: editingItem ? editingItem.date : new Date().toISOString().split('T')[0]
         };
       }
 
@@ -240,436 +224,437 @@ const Admin: React.FC = () => {
         : await supabase.from(table).insert([item]);
 
       if (error) throw error;
-
       setModalType(null);
       setEditingItem(null);
       setPreviewImage(null);
       setSelectedFile(null);
-      
-      showToast("Sync Successful!", 'success');
-      await fetchAll();
-      
+      showToast(editingItem ? "Updated successfully" : "Added successfully", 'success');
+      fetchAll();
     } catch (err: any) {
-      showToast(err.message || "Failed to save changes", 'error');
+      showToast(err.message, 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
-  const deleteItem = async (table: string, id: string) => {
-    if (!isAdmin) return;
-    if (!confirm('Permanently remove this asset?')) return;
-    
-    const { error } = await supabase.from(table).delete().eq('id', id);
-    if (!error) {
-      showToast("Item removed permanently", 'success');
-      fetchAll();
-    } else {
-      showToast(error.message, 'error');
-    }
+  const updateReservationStatus = async (id: string, status: ReservationStatus) => {
+    const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
+    if (!error) { showToast("Status updated", 'success'); fetchAll(); }
+    else showToast(error.message, 'error');
   };
 
-  const openAddModal = (typeOverride?: any) => {
-    setEditingItem(null);
-    setPreviewImage(null);
-    setSelectedFile(null);
-    if (typeOverride) {
-      setModalType(typeOverride);
-    } else {
-      const typeMap: Record<string, any> = {
-        'Menu': 'menu',
-        'Events': 'event',
-        'Gallery': 'gallery',
-        'Reviews': 'review'
-      };
-      setModalType(typeMap[activeTab as any]);
-    }
-  };
+  // REUSABLE HIGH-CONTRAST STYLES
+  const inputBaseStyle = "w-full p-4 rounded-xl border-2 border-[#3d2b1f]/20 bg-white text-[#3d2b1f] focus:border-[#facc15] focus:ring-4 focus:ring-[#facc15]/10 outline-none font-bold shadow-sm placeholder-[#3d2b1f]/30 transition-all";
+  const labelBaseStyle = "block text-[10px] font-black uppercase text-[#3d2b1f]/70 mb-2 ml-1 tracking-widest";
+  
+  // ACTION COLUMN SELECT STYLE: Forced high contrast light background (White bg, Dark Brown text)
+  const tableSelectStyle = "text-[11px] font-black bg-white !bg-white text-[#3d2b1f] !text-[#3d2b1f] border-2 border-[#3d2b1f]/15 rounded-lg px-3 py-2 focus:border-[#facc15] outline-none shadow-sm cursor-pointer hover:bg-gray-50 transition-colors appearance-none pr-8 bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20fill%3D%22none%22%20viewBox%3D%220%200%2024%2024%22%20stroke%3D%22%233d2b1f%22%3E%3Cpath%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%222%22%20d%3D%22M19%209l-7%207-7-7%22%2F%3E%3C%2Fsvg%3E')] bg-[length:1em_1em] bg-[right_0.5rem_center] bg-no-repeat";
 
-  if (isLoading) return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-[#fdf6ec]">
-      <div className="w-16 h-16 border-4 border-[#3d2b1f]/10 border-t-[#facc15] rounded-full animate-spin mb-4"></div>
-      <p className="text-[#3d2b1f]/40 font-bold uppercase tracking-widest text-xs">Authenticating...</p>
-    </div>
-  );
+  if (isLoading) return <div className="min-h-screen flex items-center justify-center font-black uppercase tracking-widest opacity-30 animate-pulse">Initializing Portal...</div>;
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#fdf6ec] flex items-center justify-center px-4 relative overflow-hidden">
-        {/* Decorative background elements */}
-        <div className="absolute top-0 right-0 p-20 opacity-[0.05] pointer-events-none rotate-12">🥘</div>
-        <div className="absolute bottom-0 left-0 p-20 opacity-[0.05] pointer-events-none -rotate-12">🌿</div>
-
-        <div className={`max-w-md w-full bg-white p-12 rounded-[3.5rem] shadow-2xl text-center border-t-[12px] border-[#facc15] transition-all duration-300 ${loginError ? 'animate-shake' : ''}`}>
-          <style>{`
-            @keyframes shake {
-              0%, 100% { transform: translateX(0); }
-              25% { transform: translateX(-10px); }
-              75% { transform: translateX(10px); }
-            }
-            .animate-shake { animation: shake 0.2s ease-in-out 0s 2; }
-          `}</style>
-          
-          <div className="mb-10">
-             <div className="w-20 h-20 bg-[#3d2b1f] rounded-3xl mx-auto mb-6 flex items-center justify-center shadow-lg transform -rotate-6">
-                <svg className="w-10 h-10 text-[#facc15]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                </svg>
-             </div>
-             <h2 className="brush-font text-5xl text-[#3d2b1f]">Staff Portal</h2>
-             <p className="text-[10px] uppercase font-black tracking-widest opacity-40 mt-2">Dagat Cusina Gubat Administration</p>
+      <div className="min-h-screen bg-[#3d2b1f] flex items-center justify-center p-4">
+        <form onSubmit={handleLogin} className={`bg-[#fdf6ec] p-10 rounded-[3rem] shadow-2xl w-full max-w-md transition-all ${loginError ? 'animate-shake' : ''}`}>
+          <h2 className="brush-font text-5xl text-[#3d2b1f] mb-8 text-center">Staff Entrance</h2>
+          <div className="space-y-4">
+            <input type="text" placeholder="Username" className={inputBaseStyle} value={loginUsername} onChange={e => setLoginUsername(e.target.value)} required />
+            <input type="password" placeholder="Password" className={inputBaseStyle} value={loginPassword} onChange={e => setLoginPassword(e.target.value)} required />
+            <button type="submit" className="w-full bg-[#3d2b1f] text-white py-5 rounded-2xl font-black uppercase tracking-widest hover:bg-[#166534] transition-all">Authorize</button>
           </div>
-
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div className="text-left">
-              <label className="text-[10px] font-black uppercase tracking-widest text-[#3d2b1f]/40 ml-4 mb-1 block">Username</label>
-              <input 
-                required 
-                type="text" 
-                value={loginUsername}
-                onChange={(e) => setLoginUsername(e.target.value)}
-                placeholder="Enter username" 
-                className={`w-full bg-[#fdf6ec] border-2 ${loginError ? 'border-red-500' : 'border-transparent'} focus:border-[#facc15] p-5 rounded-2xl outline-none font-bold text-[#3d2b1f] transition-all`}
-              />
-            </div>
-            <div className="text-left">
-              <label className="text-[10px] font-black uppercase tracking-widest text-[#3d2b1f]/40 ml-4 mb-1 block">Password</label>
-              <input 
-                required 
-                type="password" 
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="••••••••" 
-                className={`w-full bg-[#fdf6ec] border-2 ${loginError ? 'border-red-500' : 'border-transparent'} focus:border-[#facc15] p-5 rounded-2xl outline-none font-bold text-[#3d2b1f] transition-all`}
-              />
-            </div>
-            <button 
-              type="submit" 
-              className="w-full bg-[#3d2b1f] text-white py-5 rounded-2xl font-black uppercase tracking-widest hover:bg-[#166534] transition-all shadow-xl active:scale-95 mt-6"
-            >
-              Authorize Access
-            </button>
-          </form>
-          
-          <p className="mt-8 text-[9px] font-bold opacity-30 leading-relaxed uppercase tracking-wider">
-            Unauthorized access is strictly monitored.<br/>All actions are logged in the cloud registry.
-          </p>
-        </div>
+        </form>
       </div>
     );
   }
 
+  const getAddButtonLabel = () => {
+    switch (activeTab) {
+      case 'Menu': return 'Menu Item';
+      case 'Events': return 'Event';
+      case 'Gallery': return 'Photo';
+      case 'Reviews': return 'Review';
+      default: return activeTab.slice(0, -1);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#fdf6ec] flex">
-      <aside className="w-64 bg-[#3d2b1f] text-white p-8 flex flex-col sticky top-0 h-screen">
-        <div className="mb-12">
-          <h2 className="brush-font text-3xl text-[#facc15]">Control Panel</h2>
-          <p className="text-[10px] uppercase font-black tracking-widest opacity-40 mt-1">{user.role}: {user.name}</p>
-        </div>
-        
+    <div className="min-h-screen bg-gray-50 flex">
+      <aside className="w-64 bg-[#3d2b1f] text-white p-6 hidden lg:flex flex-col border-r border-white/5 h-screen sticky top-0">
+        <h2 className="brush-font text-3xl text-[#facc15] mb-10">Admin Portal</h2>
         <nav className="flex-grow space-y-2">
-          {(['Reservations', 'Menu', 'Events', 'Gallery', 'Reviews', 'Settings'] as AdminTab[]).map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`w-full text-left px-6 py-4 rounded-2xl font-bold transition-all ${
-                activeTab === tab ? 'bg-[#facc15] text-[#3d2b1f]' : 'hover:bg-white/5 opacity-60'
-              }`}
-            >
-              {tab}
-            </button>
+          {(['Reservations', 'Menu', 'Events', 'Gallery', 'Reviews', 'Settings'] as AdminTab[]).map(tab => (
+            <button key={tab} onClick={() => setActiveTab(tab)} className={`w-full text-left px-4 py-3 rounded-xl font-bold transition-all ${activeTab === tab ? 'bg-[#facc15] text-[#3d2b1f]' : 'hover:bg-white/10 opacity-70 hover:opacity-100'}`}>{tab}</button>
           ))}
         </nav>
-        
-        <button 
-          onClick={() => { setUser(null); localStorage.removeItem('dcg_admin_session'); }}
-          className="mt-auto text-[10px] font-black uppercase tracking-widest opacity-30 hover:opacity-100 hover:text-red-400 text-center transition-colors border border-white/10 p-4 rounded-xl"
-        >
-          Close Session
-        </button>
+        <button onClick={() => { setUser(null); localStorage.removeItem('dcg_admin_session'); }} className="mt-10 text-[10px] font-black opacity-30 hover:opacity-100 uppercase tracking-widest border border-white/20 py-2 rounded-full">Logout Session</button>
       </aside>
 
-      <main className="flex-grow p-12 overflow-y-auto">
-        <div className="flex justify-between items-center mb-12">
-          <h1 className="brush-font text-5xl text-[#3d2b1f]">{activeTab}</h1>
-          <div className="flex space-x-4">
-            <button onClick={fetchAll} className={`p-3 rounded-full bg-white shadow-sm hover:shadow-md transition-all ${isRefreshing ? 'animate-spin' : ''}`}>
-              🔄
-            </button>
-            {activeTab !== 'Reservations' && activeTab !== 'Settings' && isAdmin && (
-              <button onClick={() => openAddModal()} className="bg-[#166534] text-white px-8 py-3 rounded-full font-bold uppercase tracking-widest shadow-lg hover:scale-105 transition-all">
-                + Add New
+      <main className="flex-grow p-8 overflow-x-hidden">
+        <div className="flex justify-between items-center mb-10">
+          <div>
+            <h1 className="text-3xl font-black text-[#3d2b1f] uppercase tracking-tighter">{activeTab}</h1>
+            <p className="text-xs opacity-40 font-bold uppercase tracking-widest">Management Console</p>
+          </div>
+          <div className="flex gap-4">
+            {activeTab !== 'Reservations' && activeTab !== 'Settings' && (
+              <button onClick={() => { 
+                setEditingItem(null); 
+                setPreviewImage(null); 
+                setSelectedFile(null);
+                setModalType((activeTab === 'Menu' ? 'menu' : activeTab === 'Events' ? 'event' : activeTab === 'Gallery' ? 'gallery' : 'review') as any); 
+              }} className="bg-[#166534] text-white px-6 py-3 rounded-full font-black uppercase tracking-widest text-[10px] shadow-lg hover:bg-[#14532d] transition-all">
+                Add New {getAddButtonLabel()}
               </button>
             )}
+            <button onClick={fetchAll} className={`p-3 rounded-full bg-white shadow-md border border-gray-100 transition-all ${isRefreshing ? 'animate-spin' : ''}`}>
+               <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-[#0369a1]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357-2H15" />
+               </svg>
+            </button>
           </div>
         </div>
 
-        <div className="bg-white rounded-[3rem] shadow-sm border border-[#3d2b1f]/5 overflow-hidden p-1 min-h-[500px]">
-          {activeTab === 'Reservations' ? (
-            <table className="w-full text-left">
-              <thead className="bg-gray-50 border-b border-gray-100">
-                <tr>
-                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Guest</th>
-                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Schedule</th>
-                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Pax</th>
-                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Status</th>
-                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-50">
-                {bookings.map((b) => (
-                  <tr key={b.id} className="hover:bg-gray-50/50 transition-colors">
-                    <td className="px-8 py-6">
-                      <p className="font-bold text-[#3d2b1f]">{b.name}</p>
-                      <p className="text-xs opacity-60">{b.phone}</p>
-                    </td>
-                    <td className="px-8 py-6">
-                      <p className="font-bold">{b.date}</p>
-                      <p className="text-xs opacity-60">{b.time}</p>
-                    </td>
-                    <td className="px-8 py-6 font-black text-[#166534]">{b.pax}</td>
-                    <td className="px-8 py-6">
-                      <span className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${
-                        b.status === ReservationStatus.CONFIRMED ? 'bg-green-100 text-green-700' :
-                        b.status === ReservationStatus.PENDING ? 'bg-yellow-100 text-yellow-700' :
-                        'bg-gray-100 text-gray-500'
-                      }`}>{b.status}</span>
-                    </td>
-                    <td className="px-8 py-6 text-right">
-                      <select 
-                        value={b.status} 
-                        onChange={(e) => updateReservationStatus(b.id, e.target.value as any)}
-                        className="text-xs border-none bg-transparent font-bold cursor-pointer outline-none hover:text-[#facc15]"
-                      >
-                        {Object.values(ReservationStatus).map(s => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : activeTab === 'Menu' ? (
-             <table className="w-full text-left">
-                <thead className="bg-gray-50 border-b border-gray-100">
-                  <tr>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Image</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Dish Name</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Price</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {menuItems.map(item => (
-                    <tr key={item.id} className="hover:bg-gray-50/50">
-                      <td className="px-8 py-4 w-20"><img src={item.image} className="w-12 h-12 rounded-xl object-cover shadow-sm" /></td>
-                      <td className="px-8 py-4"><p className="font-bold">{item.name}</p></td>
-                      <td className="px-8 py-4 opacity-60 text-sm font-bold text-[#166534]">₱{item.price}</td>
-                      <td className="px-8 py-4 text-right">
-                        <div className="flex justify-end gap-3">
-                           <button onClick={() => { setEditingItem(item); setPreviewImage(item.image); setModalType('menu'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
-                           {isAdmin && <button onClick={() => deleteItem('menu_items', item.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
-                        </div>
-                      </td>
+        <div className="bg-white rounded-[2rem] shadow-sm border border-gray-100 overflow-hidden min-h-[400px]">
+          {activeTab === 'Reservations' && (
+             bookings.length > 0 ? (
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 border-b">
+                    <tr className="text-[10px] uppercase tracking-widest font-black opacity-40">
+                      <th className="px-8 py-4">Guest</th><th className="px-8 py-4">Schedule</th><th className="px-8 py-4 text-center">Pax</th><th className="px-8 py-4 text-center">Status</th><th className="px-8 py-4 text-center">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-             </table>
-          ) : activeTab === 'Events' ? (
-            <table className="w-full text-left">
-               <thead className="bg-gray-50 border-b border-gray-100">
-                  <tr>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Asset</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Event Details</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Date</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {events.map(ev => (
-                    <tr key={ev.id} className="hover:bg-gray-50/50">
-                      <td className="px-8 py-4 w-20"><img src={ev.image} className="w-12 h-12 rounded-xl object-cover shadow-sm" /></td>
-                      <td className="px-8 py-4">
-                        <p className="font-bold">{ev.title}</p>
-                        <p className="text-[10px] opacity-40 line-clamp-1">{ev.description}</p>
-                      </td>
-                      <td className="px-8 py-4 opacity-60 text-sm font-bold uppercase">{ev.date}</td>
-                      <td className="px-8 py-4 text-right">
-                        <div className="flex justify-end gap-3">
-                           <button onClick={() => { setEditingItem(ev); setPreviewImage(ev.image); setModalType('event'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
-                           {isAdmin && <button onClick={() => deleteItem('events', ev.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
-                        </div>
-                      </td>
+                  </thead>
+                  <tbody className="divide-y">
+                    {bookings.map(b => (
+                      <tr key={b.id} className="hover:bg-gray-50/50 transition-colors">
+                        <td className="px-8 py-4 font-bold text-[#3d2b1f]">{b.name}</td>
+                        <td className="px-8 py-4 font-bold text-[#3d2b1f]/70">{b.date} {b.time}</td>
+                        <td className="px-8 py-4 font-black text-center">{b.pax}</td>
+                        <td className="px-8 py-4 text-center">
+                          <span className="px-3 py-1 bg-[#fdf6ec] text-[#3d2b1f] border border-[#3d2b1f]/10 rounded-full text-[9px] font-black uppercase">
+                            {b.status}
+                          </span>
+                        </td>
+                        <td className="px-8 py-4 text-center">
+                          <div className="inline-block relative">
+                            <select 
+                              className={tableSelectStyle} 
+                              value={b.status} 
+                              onChange={(e) => updateReservationStatus(b.id, e.target.value as ReservationStatus)}
+                            >
+                              {Object.values(ReservationStatus).map(s => (
+                                <option key={s} value={s} className="font-bold text-[#3d2b1f] bg-white">
+                                  {s}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+             ) : <div className="p-20 text-center opacity-30 italic font-bold">No reservations found.</div>
+          )}
+
+          {activeTab === 'Menu' && (
+             menuItems.length > 0 ? (
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 border-b">
+                    <tr className="text-[10px] uppercase tracking-widest font-black opacity-40">
+                      <th className="px-8 py-4">Dish</th><th className="px-8 py-4">Category</th><th className="px-8 py-4">Price</th><th className="px-8 py-4 text-right">Ops</th>
                     </tr>
-                  ))}
-                </tbody>
-            </table>
-          ) : activeTab === 'Gallery' ? (
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 p-8">
-              {galleryItems.map(img => (
-                <div key={img.id} className="relative aspect-square group overflow-hidden rounded-2xl shadow-sm border border-[#3d2b1f]/5">
-                  <img src={img.src} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
-                  <div className="absolute inset-0 bg-[#3d2b1f]/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center p-4">
-                    <p className="text-[9px] font-black text-[#facc15] uppercase tracking-widest mb-1">{img.category}</p>
-                    <div className="flex gap-2 mt-2">
-                       <button onClick={() => { setEditingItem(img); setPreviewImage(img.src); setModalType('gallery'); }} className="bg-white text-[#3d2b1f] w-7 h-7 rounded-full flex items-center justify-center text-xs">✎</button>
-                       {isAdmin && <button onClick={() => deleteItem('gallery', img.id)} className="bg-red-500 text-white w-7 h-7 rounded-full flex items-center justify-center text-xs">×</button>}
-                    </div>
+                  </thead>
+                  <tbody className="divide-y">
+                    {menuItems.map(m => (
+                      <tr key={m.id}>
+                        <td className="px-8 py-4 flex items-center gap-4"><img src={m.image} className="w-10 h-10 rounded-lg object-cover" /><p className="font-bold">{m.name}</p></td>
+                        <td className="px-8 py-4 text-xs font-bold opacity-40 uppercase">{m.category}</td>
+                        <td className="px-8 py-4 font-black">₱{m.price}</td>
+                        <td className="px-8 py-4 text-right">
+                          <button onClick={() => { setEditingItem(m); setPreviewImage(m.image); setModalType('menu'); }} className="text-[10px] font-black text-blue-600 mr-4 uppercase">Edit</button>
+                          <button onClick={() => deleteItem('menu_items', m.id)} className="text-[10px] font-black text-red-600 uppercase">Delete</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+             ) : <div className="p-20 text-center opacity-30 italic font-bold">Menu is empty. Click "Add New" to begin.</div>
+          )}
+
+          {activeTab === 'Events' && (
+             events.length > 0 ? (
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 border-b">
+                    <tr className="text-[10px] uppercase tracking-widest font-black opacity-40">
+                      <th className="px-8 py-4">Event</th><th className="px-8 py-4">Date</th><th className="px-8 py-4 text-right">Ops</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {events.map(ev => (
+                      <tr key={ev.id}>
+                        <td className="px-8 py-4 flex items-center gap-4"><img src={ev.image} className="w-10 h-10 rounded-lg object-cover" /><p className="font-bold">{ev.title}</p></td>
+                        <td className="px-8 py-4 text-xs font-bold uppercase">{ev.date}</td>
+                        <td className="px-8 py-4 text-right">
+                          <button onClick={() => { setEditingItem(ev); setPreviewImage(ev.image); setModalType('event'); }} className="text-[10px] font-black text-blue-600 mr-4 uppercase">Edit</button>
+                          <button onClick={() => deleteItem('events', ev.id)} className="text-[10px] font-black text-red-600 uppercase">Delete</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+             ) : <div className="p-20 text-center opacity-30 italic font-bold">No events posted.</div>
+          )}
+
+          {activeTab === 'Settings' && (
+            <div className="p-10 space-y-12 max-w-4xl mx-auto">
+              {/* Storage Strategy Section for 50MB Limit */}
+              <section className="bg-amber-50 p-8 rounded-[2rem] border-2 border-[#facc15]/30 shadow-sm">
+                <h3 className="text-[#3d2b1f] font-black uppercase text-sm tracking-widest mb-4 flex items-center gap-2">
+                  <span>🚀</span> Free Tier Storage Optimizer (50MB Limit)
+                </h3>
+                <p className="text-[#3d2b1f]/70 text-[11px] mb-6 leading-relaxed">
+                  Your Supabase account is limited to 50MB. At 5MB per photo, you can only upload 10 images. 
+                  However, if you compress images to 150KB, you can upload over <strong>300 images</strong>!
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="bg-white/90 p-5 rounded-2xl shadow-sm border border-[#3d2b1f]/5">
+                    <p className="font-black text-[10px] text-[#166534] uppercase mb-2">Rule 1: Compress Before Upload</p>
+                    <p className="text-[10px] text-[#3d2b1f]/70">Use <strong>TinyPNG.com</strong> or <strong>Squoosh.app</strong> to reduce image size without losing quality. Aim for under 200KB per file.</p>
+                  </div>
+                  <div className="bg-white/90 p-5 rounded-2xl shadow-sm border border-[#3d2b1f]/5">
+                    <p className="font-black text-[10px] text-[#0369a1] uppercase mb-2">Rule 2: Optimal Resolution</p>
+                    <p className="text-[10px] text-[#3d2b1f]/70">Dagat's website only needs images at <strong>1200px width</strong>. Standard phone photos are 4000px+, which is unnecessarily large.</p>
                   </div>
                 </div>
-              ))}
-            </div>
-          ) : activeTab === 'Reviews' ? (
-            <table className="w-full text-left">
-               <thead className="bg-gray-50 border-b border-gray-100">
-                  <tr>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Guest</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Comment</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Rating</th>
-                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {reviews.map(rev => (
-                    <tr key={rev.id} className="hover:bg-gray-50/50">
-                      <td className="px-8 py-4">
-                        <div className="flex items-center gap-3">
-                           <img src={rev.image || `https://ui-avatars.com/api/?name=${rev.name}`} className="w-8 h-8 rounded-full border shadow-sm" />
-                           <p className="font-bold">{rev.name}</p>
-                        </div>
-                      </td>
-                      <td className="px-8 py-4"><p className="text-xs opacity-60 italic leading-relaxed line-clamp-1 max-w-xs">"{rev.comment}"</p></td>
-                      <td className="px-8 py-4 text-[#facc15] font-black">{Array(rev.rating).fill('★').join('')}</td>
-                      <td className="px-8 py-4 text-right">
-                        <div className="flex justify-end gap-3">
-                           <button onClick={() => { setEditingItem(rev); setPreviewImage(rev.image || null); setModalType('review'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
-                           {isAdmin && <button onClick={() => deleteItem('reviews', rev.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-            </table>
-          ) : activeTab === 'Settings' ? (
-             <div className="p-12 space-y-12">
-                <section>
-                  <div className="flex justify-between items-center mb-6">
-                    <h2 className="text-2xl font-black text-[#3d2b1f] uppercase tracking-widest">Menu Categories</h2>
-                    <button onClick={() => { setEditingItem(null); setModalType('category'); }} className="text-xs font-black uppercase tracking-widest text-[#166534] hover:underline">+ New Category</button>
-                  </div>
-                  <div className="flex flex-wrap gap-3">
-                    {dynamicMenuCategories.map(cat => (
-                      <div key={cat} className="bg-white border-2 border-[#3d2b1f]/5 px-6 py-3 rounded-full flex items-center gap-4 group">
-                        <span className="font-bold text-sm">{cat}</span>
-                        {isAdmin && <button onClick={async () => {
-                           const { data } = await supabase.from('categories').select('id').eq('name', cat).eq('type', 'menu').single();
-                           if (data) deleteItem('categories', data.id);
-                        }} className="opacity-0 group-hover:opacity-40 hover:opacity-100 hover:text-red-500 transition-all font-black">×</button>}
-                      </div>
-                    ))}
-                  </div>
-                </section>
+              </section>
 
-                <section>
-                  <div className="flex justify-between items-center mb-6">
-                    <h2 className="text-2xl font-black text-[#3d2b1f] uppercase tracking-widest">Gallery Categories</h2>
-                    <button onClick={() => { setEditingItem(null); setModalType('category'); }} className="text-xs font-black uppercase tracking-widest text-[#166534] hover:underline">+ New Category</button>
+              <section className="bg-red-50 p-8 rounded-[2rem] border-2 border-dashed border-red-200">
+                <h3 className="text-red-800 font-black uppercase text-sm tracking-widest mb-4 flex items-center gap-2">
+                  <span>🛠️</span> Current SQL Status & Table Access
+                </h3>
+                <p className="text-red-700 text-[11px] mb-6 leading-relaxed">
+                  Make sure you have run the following SQL for the 'assets' bucket in your Supabase Editor:
+                </p>
+                <div className="relative group">
+                  <pre className="bg-[#3d2b1f] text-[#facc15] p-6 rounded-2xl text-[10px] overflow-x-auto shadow-xl">
+{`-- Ensure 'assets' bucket exists
+INSERT INTO storage.buckets (id, name, public) 
+VALUES ('assets', 'assets', true) 
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+-- Allow Public Access to the 'assets' bucket
+create policy "Public Access" on storage.objects for select to anon using (bucket_id = 'assets');
+create policy "Public Upload" on storage.objects for insert to anon with check (bucket_id = 'assets');
+create policy "Public Update" on storage.objects for update to anon using (bucket_id = 'assets');
+create policy "Public Delete" on storage.objects for delete to anon using (bucket_id = 'assets');`}
+                  </pre>
+                  <button 
+                    onClick={() => {
+                      navigator.clipboard.writeText(`create policy "Public Access" on storage.objects for select to anon using (bucket_id = 'assets');\ncreate policy "Public Upload" on storage.objects for insert to anon with check (bucket_id = 'assets');`);
+                      showToast("SQL Copied!", "success");
+                    }}
+                    className="absolute top-4 right-4 bg-white/10 text-white p-2 rounded-lg text-[9px] font-black uppercase tracking-widest hover:bg-white/20"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </section>
+
+              <section>
+                <div className="flex justify-between items-center mb-6">
+                  <h3 className="font-black text-[#3d2b1f] uppercase tracking-tighter text-xl">Manage Categories</h3>
+                  <button onClick={() => { setEditingItem(null); setModalType('category'); }} className="text-[10px] font-black text-[#166534] bg-[#166534]/10 px-6 py-3 rounded-full uppercase hover:bg-[#166534] hover:text-white transition-all">+ Add New Category</button>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                  <div className="border rounded-2xl overflow-hidden bg-white shadow-sm">
+                    <div className="bg-[#166534] text-white p-3 text-[10px] font-black uppercase tracking-widest text-center">Food & Drinks</div>
+                    <table className="w-full text-left text-xs">
+                      <tbody className="divide-y">
+                        {dbCategories.filter(c => c.type === 'menu').map(cat => (
+                          <tr key={cat.id} className="hover:bg-gray-50">
+                            <td className="px-4 py-3 font-bold uppercase">{cat.name}</td>
+                            <td className="px-4 py-3 text-right">
+                              <button onClick={() => { setEditingItem(cat); setModalType('category'); }} className="text-[9px] font-black text-blue-600 mr-3 uppercase">Edit</button>
+                              <button onClick={() => deleteItem('categories', cat.id)} className="text-[9px] font-black text-red-600 uppercase">Delete</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                  <div className="flex flex-wrap gap-3">
-                    {dynamicGalleryCategories.map(cat => (
-                      <div key={cat} className="bg-white border-2 border-[#3d2b1f]/5 px-6 py-3 rounded-full flex items-center gap-4 group">
-                        <span className="font-bold text-sm">{cat}</span>
-                        {isAdmin && <button onClick={async () => {
-                           const { data } = await supabase.from('categories').select('id').eq('name', cat).eq('type', 'gallery').single();
-                           if (data) deleteItem('categories', data.id);
-                        }} className="opacity-0 group-hover:opacity-40 hover:opacity-100 hover:text-red-500 transition-all font-black">×</button>}
-                      </div>
-                    ))}
+                  <div className="border rounded-2xl overflow-hidden bg-white shadow-sm">
+                    <div className="bg-[#0369a1] text-white p-3 text-[10px] font-black uppercase tracking-widest text-center">Gallery Topics</div>
+                    <table className="w-full text-left text-xs">
+                      <tbody className="divide-y">
+                        {dbCategories.filter(c => c.type === 'gallery').map(cat => (
+                          <tr key={cat.id} className="hover:bg-gray-50">
+                            <td className="px-4 py-3 font-bold uppercase">{cat.name}</td>
+                            <td className="px-4 py-3 text-right">
+                              <button onClick={() => { setEditingItem(cat); setModalType('category'); }} className="text-[9px] font-black text-blue-600 mr-3 uppercase">Edit</button>
+                              <button onClick={() => deleteItem('categories', cat.id)} className="text-[9px] font-black text-red-600 uppercase">Delete</button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
-                </section>
-             </div>
-          ) : (
-            <div className="p-32 text-center opacity-20 italic">
-               Select a tab to manage restaurant assets.
+                </div>
+              </section>
             </div>
+          )}
+
+          {activeTab === 'Gallery' && (
+             galleryItems.length > 0 ? (
+                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-6 p-8">
+                  {galleryItems.map(img => (
+                    <div key={img.id} className="group relative aspect-square rounded-2xl overflow-hidden shadow-sm border border-gray-100">
+                      <img src={img.src} className="w-full h-full object-cover" />
+                      <div className="absolute inset-0 bg-black/70 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center p-2 text-center transition-opacity">
+                         <p className="text-white text-[9px] font-black uppercase mb-3 tracking-widest">{img.category}</p>
+                         <div className="flex flex-col gap-2">
+                            <button onClick={() => { setEditingItem(img); setPreviewImage(img.src); setModalType('gallery'); }} className="bg-white text-[#3d2b1f] text-[9px] font-black px-4 py-1.5 rounded-full uppercase">Edit</button>
+                            <button onClick={() => deleteItem('gallery', img.id)} className="bg-red-500 text-white text-[9px] font-black px-4 py-1.5 rounded-full uppercase">Delete</button>
+                         </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+             ) : <div className="p-20 text-center opacity-30 italic font-bold">Gallery is empty.</div>
+          )}
+
+          {activeTab === 'Reviews' && (
+             reviews.length > 0 ? (
+                <table className="w-full text-left">
+                  <thead className="bg-gray-50 border-b">
+                    <tr className="text-[10px] uppercase tracking-widest font-black opacity-40">
+                      <th className="px-8 py-4">Reviewer</th><th className="px-8 py-4">Comment</th><th className="px-8 py-4">Rating</th><th className="px-8 py-4 text-right">Ops</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {reviews.map(r => (
+                      <tr key={r.id}>
+                        <td className="px-8 py-4 font-bold flex items-center gap-3 text-[#3d2b1f]">
+                          <img src={r.image || `https://ui-avatars.com/api/?name=${r.name}&background=facc15`} className="w-8 h-8 rounded-full object-cover border border-gray-100 shadow-sm" />
+                          {r.name}
+                        </td>
+                        <td className="px-8 py-4 text-xs opacity-60 italic max-w-md truncate text-[#3d2b1f]">"{r.comment}"</td>
+                        <td className="px-8 py-4 font-black text-[#facc15]">{'★'.repeat(r.rating)}{'☆'.repeat(5-r.rating)}</td>
+                        <td className="px-8 py-4 text-right">
+                          <button onClick={() => { setEditingItem(r); setPreviewImage(r.image || null); setModalType('review'); }} className="text-[10px] font-black text-blue-600 mr-4 uppercase">Edit</button>
+                          <button onClick={() => deleteItem('reviews', r.id)} className="text-[10px] font-black text-red-600 uppercase">Delete</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+             ) : <div className="p-20 text-center opacity-30 italic font-bold">No guest reviews yet.</div>
           )}
         </div>
       </main>
 
+      {/* Editor Modal */}
       {modalType && (
-        <div className="fixed inset-0 z-[100] bg-[#3d2b1f]/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#fdf6ec] w-full max-w-xl rounded-[3rem] p-12 shadow-2xl overflow-y-auto max-h-[92vh] border-t-8 border-[#facc15] animate-in zoom-in-95 duration-200">
-            <h2 className="brush-font text-4xl mb-8">{editingItem ? 'Edit' : 'Add New'} {modalType === 'category' ? 'Category' : activeTab}</h2>
-            <form onSubmit={handleSave} className="space-y-6">
-              {modalType === 'category' && (
+        <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="bg-[#fdf6ec] w-full max-w-lg rounded-[3rem] p-10 shadow-2xl border-t-[10px] border-[#facc15] overflow-y-auto max-h-[90vh] border-b-[8px] border-[#3d2b1f]/20">
+            <h2 className="brush-font text-4xl mb-8 text-[#3d2b1f]">{editingItem ? 'Update' : 'Add New'} {modalType.charAt(0).toUpperCase() + modalType.slice(1)}</h2>
+            <form onSubmit={handleSave} className="space-y-5">
+              {modalType === 'category' ? (
                 <>
-                  <input required name="name" placeholder="Category Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <select name="type" className="w-full p-4 border rounded-xl font-bold bg-white">
-                    <option value="menu">Menu Category</option>
-                    <option value="gallery">Gallery Category</option>
+                  <label className={labelBaseStyle}>Category Name</label>
+                  <input name="name" defaultValue={editingItem?.name} placeholder="e.g. Pasta, Cocktails" className={inputBaseStyle} required />
+                  <label className={labelBaseStyle}>App Section</label>
+                  <select name="type" defaultValue={editingItem?.type || 'menu'} className={inputBaseStyle}>
+                    <option value="menu" className="text-[#3d2b1f] font-bold bg-white">Menu (Food/Drinks)</option>
+                    <option value="gallery" className="text-[#3d2b1f] font-bold bg-white">Gallery (Photos)</option>
                   </select>
                 </>
-              )}
-
-              {modalType === 'menu' && (
+              ) : (
                 <>
-                  <input required name="name" defaultValue={editingItem?.name} placeholder="Item Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <input required name="price" defaultValue={editingItem?.price} type="number" placeholder="Price" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <select name="category" defaultValue={editingItem?.category} className="w-full p-4 border rounded-xl font-bold bg-white">
-                    {dynamicMenuCategories.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                  <textarea required name="description" defaultValue={editingItem?.description} placeholder="Description" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
-                </>
-              )}
-
-              {modalType === 'event' && (
-                <>
-                  <input required name="title" defaultValue={editingItem?.title} placeholder="Event Title" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <input required name="date" defaultValue={editingItem?.date} type="date" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <textarea required name="description" defaultValue={editingItem?.description} placeholder="Description" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
-                </>
-              )}
-
-              {modalType === 'gallery' && (
-                <>
-                  <input required name="caption" defaultValue={editingItem?.caption} placeholder="Caption" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <select name="category" defaultValue={editingItem?.category} className="w-full p-4 border rounded-xl font-bold bg-white">
-                    {dynamicGalleryCategories.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </>
-              )}
-
-              {modalType === 'review' && (
-                <>
-                  <input required name="name" defaultValue={editingItem?.name} placeholder="Guest Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <input required name="rating" defaultValue={editingItem?.rating} type="number" min="1" max="5" placeholder="Rating (1-5)" className="w-full p-4 border rounded-xl font-bold bg-white" />
-                  <textarea required name="comment" defaultValue={editingItem?.comment} placeholder="Guest Comment" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
-                </>
-              )}
-              
-              {modalType !== 'category' && (
-                <div className="border-2 border-dashed border-gray-200 rounded-2xl p-8 text-center relative hover:border-[#facc15] transition-colors group bg-white">
-                  {previewImage ? (
-                    <div className="relative">
-                      <img src={previewImage} className="w-full h-48 object-cover rounded-xl mb-4" />
-                      <button type="button" onClick={() => { setPreviewImage(null); setSelectedFile(null); }} className="absolute top-2 right-2 bg-red-500 text-white w-8 h-8 rounded-full shadow-lg">×</button>
+                  <div className="mb-2">
+                    <label className={labelBaseStyle}>Upload Asset (Max 1MB)</label>
+                    <div 
+                      onClick={() => fileInputRef.current?.click()}
+                      className="group relative h-44 bg-white border-2 border-dashed border-[#3d2b1f]/20 rounded-2xl flex flex-col items-center justify-center cursor-pointer hover:border-[#facc15] transition-all overflow-hidden shadow-inner"
+                    >
+                      {previewImage ? (
+                        <>
+                          <img src={previewImage} className="w-full h-full object-cover" />
+                          <div className="absolute inset-0 bg-[#3d2b1f]/60 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                            <span className="text-white text-[10px] font-black uppercase tracking-widest bg-[#3d2b1f] px-6 py-3 rounded-full shadow-xl">Swap Image</span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-center p-6">
+                          <span className="text-3xl mb-3 block">🖼️</span>
+                          <span className="text-[10px] font-black uppercase tracking-widest text-[#3d2b1f]/50">Choose Compressed Photo</span>
+                        </div>
+                      )}
+                      <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileSelect} className="hidden" />
                     </div>
-                  ) : (
-                    <div className="py-8 opacity-40 group-hover:opacity-100 transition-opacity">
-                      <p className="text-3xl mb-2">📸</p>
-                      <p className="text-[10px] font-black uppercase tracking-widest">Tap to upload photo</p>
-                    </div>
+                    <p className="text-[9px] font-bold text-[#3d2b1f]/40 mt-3 italic text-center uppercase tracking-widest">Helpful: Compress at TinyPNG before uploading!</p>
+                  </div>
+
+                  <label className={labelBaseStyle}>
+                    {modalType === 'review' ? 'Guest Name' : (modalType === 'event' ? 'Event Title' : 'Item Name')}
+                  </label>
+                  <input 
+                    name={modalType === 'event' ? 'title' : (modalType === 'gallery' ? 'caption' : 'name')} 
+                    defaultValue={editingItem?.name || editingItem?.title || editingItem?.caption} 
+                    placeholder="Enter details..." 
+                    className={inputBaseStyle} 
+                    required 
+                  />
+
+                  {modalType === 'review' && (
+                    <>
+                      <label className={labelBaseStyle}>Rating</label>
+                      <select name="rating" defaultValue={editingItem?.rating || 5} className={inputBaseStyle}>
+                        {[5, 4, 3, 2, 1].map(num => <option key={num} value={num} className="font-bold text-[#3d2b1f] bg-white">{num} Stars</option>)}
+                      </select>
+                    </>
                   )}
-                  <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept="image/*" />
-                  {!previewImage && (
-                    <button type="button" onClick={() => fileInputRef.current?.click()} className="absolute inset-0 w-full h-full cursor-pointer opacity-0">Choose File</button>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    {modalType === 'menu' && (
+                      <div>
+                        <label className={labelBaseStyle}>Price (₱)</label>
+                        <input name="price" defaultValue={editingItem?.price} type="number" className={inputBaseStyle} required />
+                      </div>
+                    )}
+                    {modalType === 'event' && (
+                       <div>
+                         <label className={labelBaseStyle}>Event Date</label>
+                         <input name="date" type="date" defaultValue={editingItem?.date} className={inputBaseStyle} required />
+                       </div>
+                    )}
+                    {(modalType === 'menu' || modalType === 'gallery') && (
+                      <div className={modalType === 'gallery' ? 'col-span-2' : ''}>
+                        <label className={labelBaseStyle}>Category</label>
+                        <select name="category" defaultValue={editingItem?.category} className={inputBaseStyle}>
+                          {(modalType === 'menu' ? menuCats : galleryCats).map(c => <option key={c} value={c} className="font-bold text-[#3d2b1f] bg-white">{c}</option>)}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {modalType !== 'gallery' && (
+                    <>
+                      <label className={labelBaseStyle}>{modalType === 'review' ? 'Testimonial' : 'Short Description'}</label>
+                      <textarea 
+                        name={modalType === 'review' ? 'comment' : 'description'} 
+                        defaultValue={editingItem?.description || editingItem?.comment} 
+                        placeholder="Type some context..." 
+                        className={`${inputBaseStyle} h-28 resize-none`} 
+                      />
+                    </>
                   )}
-                </div>
+                </>
               )}
 
-              <div className="flex space-x-4 pt-6">
-                <button type="button" onClick={() => setModalType(null)} className="flex-grow py-4 border-2 border-[#3d2b1f]/10 rounded-2xl font-bold opacity-60">Cancel</button>
-                <button type="submit" disabled={isSaving} className="flex-grow py-4 bg-[#3d2b1f] text-white rounded-2xl font-bold shadow-xl active:scale-95 transition-all">
-                  {isSaving ? 'Synchronizing...' : 'Save Changes'}
+              <div className="flex gap-4 pt-4">
+                <button type="button" onClick={() => { setModalType(null); setEditingItem(null); setSelectedFile(null); }} className="flex-grow py-4 rounded-2xl font-black uppercase text-[10px] border-2 border-[#3d2b1f]/10 bg-white text-[#3d2b1f] hover:bg-gray-50 tracking-widest transition-all">Cancel</button>
+                <button type="submit" disabled={isSaving} className="flex-grow py-4 rounded-2xl font-black uppercase text-[10px] bg-[#3d2b1f] text-white shadow-xl hover:bg-[#166534] disabled:opacity-50 transition-all tracking-widest">
+                  {isSaving ? 'Saving...' : (editingItem ? 'Update Record' : 'Add to List')}
                 </button>
               </div>
             </form>
