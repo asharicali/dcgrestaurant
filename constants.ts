@@ -51,10 +51,12 @@ export const MOCK_MENU: MenuItem[] = [
     category: 'Seafood',
     image: 'https://images.unsplash.com/photo-1519708227418-c8fd9a32b7a2?q=80&w=600',
     tags: ['Fresh'],
-    isBestSeller: true,
-    isAvailable: true,
-    spiceLevel: 0,
-    allergenNotes: 'Contains fish'
+    // Fix: Object literal may only specify known properties, but 'isBestSeller' does not exist in type 'MenuItem'. Did you mean to write 'is_best_seller'?
+    is_best_seller: true,
+    // Fix: Object literal may only specify known properties, but 'isAvailable' does not exist in type 'MenuItem'. Did you mean to write 'is_available'?
+    is_available: true,
+    spice_level: 0,
+    allergen_notes: 'Contains fish'
   },
   {
     id: '2',
@@ -64,8 +66,9 @@ export const MOCK_MENU: MenuItem[] = [
     category: 'Soups',
     image: 'https://images.unsplash.com/photo-1547592166-23ac45744acd?q=80&w=600',
     tags: ['Family Size'],
-    isAvailable: true,
-    spiceLevel: 0,
+    // Fix: Object literal may only specify known properties, but 'isAvailable' does not exist in type 'MenuItem'. Did you mean to write 'is_available'?
+    is_available: true,
+    spice_level: 0,
   }
 ];
 
@@ -76,7 +79,8 @@ export const MOCK_EVENTS: EventPost[] = [
     date: '2024-03-23',
     description: 'Starting 6:00 PM. No entrance fee. Best with Grilled Blue Marlin!',
     image: 'https://images.unsplash.com/photo-1514525253361-bee8718a74a2?q=80&w=800',
-    isUpcoming: true
+    // Fix: Object literal may only specify known properties, but 'isUpcoming' does not exist in type 'EventPost'. Did you mean to write 'is_upcoming'?
+    is_upcoming: true
   },
   {
     id: 'e2',
@@ -84,7 +88,8 @@ export const MOCK_EVENTS: EventPost[] = [
     date: '2024-03-24',
     description: '11:00 AM - 3:00 PM. Unlimited seafood platter and local desserts.',
     image: 'https://images.unsplash.com/photo-1555244162-803834f70033?q=80&w=800',
-    isUpcoming: true
+    // Fix: Object literal may only specify known properties, but 'isUpcoming' does not exist in type 'EventPost'. Did you mean to write 'is_upcoming'?
+    is_upcoming: true
   }
 ];
 

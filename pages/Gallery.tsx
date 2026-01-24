@@ -1,19 +1,18 @@
 
 import React, { useState, useEffect } from 'react';
 import { GalleryImage } from '../types';
-import { MOCK_GALLERY } from '../constants';
+import { supabase } from '../supabaseClient';
 
 const Gallery: React.FC = () => {
   const [images, setImages] = useState<GalleryImage[]>([]);
   const [selectedImage, setSelectedImage] = useState<GalleryImage | null>(null);
 
   useEffect(() => {
-    const stored = localStorage.getItem('dcg_gallery');
-    if (stored) {
-      setImages(JSON.parse(stored));
-    } else {
-      setImages(MOCK_GALLERY);
-    }
+    const fetchGallery = async () => {
+      const { data, error } = await supabase.from('gallery').select('*').order('id', { ascending: false });
+      if (!error && data) setImages(data);
+    };
+    fetchGallery();
   }, []);
 
   const openLightbox = (img: GalleryImage) => {
@@ -42,16 +41,9 @@ const Gallery: React.FC = () => {
                 onClick={() => openLightbox(img)}
                 className="relative group overflow-hidden rounded-[2.5rem] break-inside-avoid shadow-lg bg-white cursor-pointer hover:shadow-2xl transition-all duration-300 border-4 border-transparent hover:border-[#facc15]"
               >
-                <img 
-                  src={img.src} 
-                  alt={img.caption} 
-                  loading="lazy"
-                  className="w-full object-cover group-hover:scale-105 transition-transform duration-700" 
-                />
+                <img src={img.src} alt={img.caption} loading="lazy" className="w-full object-cover group-hover:scale-105 transition-transform duration-700" />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#3d2b1f]/90 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity p-8 flex flex-col justify-end">
-                  <span className="text-[10px] bg-[#facc15] text-[#3d2b1f] font-black px-3 py-1.5 rounded-full uppercase tracking-widest mb-2 inline-block w-fit shadow-sm">
-                    {img.category}
-                  </span>
+                  <span className="text-[10px] bg-[#facc15] text-[#3d2b1f] font-black px-3 py-1.5 rounded-full uppercase tracking-widest mb-2 inline-block w-fit shadow-sm">{img.category}</span>
                   <p className="text-white font-bold text-xl leading-tight drop-shadow-md">{img.caption}</p>
                 </div>
               </div>
@@ -64,26 +56,12 @@ const Gallery: React.FC = () => {
         )}
       </div>
 
-      {/* Lightbox Modal */}
       {selectedImage && (
-        <div 
-          className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-md flex items-center justify-center p-4 md:p-12 animate-in fade-in duration-300"
-          onClick={closeLightbox}
-        >
-          <button 
-            className="absolute top-8 right-8 text-white text-4xl hover:text-[#facc15] transition-colors z-[110]"
-            onClick={closeLightbox}
-          >
-            &times;
-          </button>
-          
-          <div className="relative max-w-5xl w-full h-full flex flex-col items-center justify-center gap-6" onClick={(e) => e.stopPropagation()}>
-            <img 
-              src={selectedImage.src} 
-              alt={selectedImage.caption} 
-              className="max-h-[80vh] w-auto object-contain rounded-2xl shadow-2xl border-4 border-white/10" 
-            />
-            <div className="text-center text-white space-y-2">
+        <div className="fixed inset-0 z-[100] bg-black/95 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in" onClick={closeLightbox}>
+          <button className="absolute top-8 right-8 text-white text-4xl hover:text-[#facc15]">&times;</button>
+          <div className="relative max-w-5xl w-full h-full flex flex-col items-center justify-center gap-6" onClick={e => e.stopPropagation()}>
+            <img src={selectedImage.src} className="max-h-[80vh] w-auto object-contain rounded-2xl shadow-2xl border-4 border-white/10" />
+            <div className="text-center text-white">
               <span className="text-xs uppercase tracking-widest font-black text-[#facc15]">{selectedImage.category}</span>
               <h3 className="brush-font text-3xl md:text-4xl">{selectedImage.caption}</h3>
             </div>

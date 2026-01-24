@@ -17,7 +17,7 @@ export interface Reservation {
   pax: number;
   notes?: string;
   status: ReservationStatus;
-  createdAt: string;
+  created_at: string;
 }
 
 export interface MenuItem {
@@ -27,12 +27,12 @@ export interface MenuItem {
   price: number;
   category: string;
   image: string;
-  tags: string[];
-  isBestSeller?: boolean;
-  isAvailable: boolean;
-  isSeasonal?: boolean;
-  spiceLevel?: number; // 0: none, 1: mild, 2: med, 3: hot
-  allergenNotes?: string;
+  tags?: string[];
+  is_best_seller?: boolean;
+  is_available: boolean;
+  is_seasonal?: boolean;
+  spice_level?: number;
+  allergen_notes?: string;
 }
 
 export interface EventPost {
@@ -41,14 +41,14 @@ export interface EventPost {
   date: string;
   description: string;
   image: string;
-  isUpcoming: boolean;
+  is_upcoming: boolean;
 }
 
 export interface GalleryImage {
   id: string;
   src: string;
-  category: string; // Used as subtitle
-  caption: string;  // Used as title
+  category: string;
+  caption: string;
 }
 
 export interface Review {
@@ -58,12 +58,4 @@ export interface Review {
   comment: string;
   date: string;
   image?: string;
-}
-
-export interface CapacityRule {
-  dayOfWeek: number; // 0-6
-  openTime: string;
-  closeTime: string;
-  slotMinutes: number;
-  maxPaxPerSlot: number;
 }

@@ -1,612 +1,677 @@
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useContext } from 'react';
 import { Reservation, ReservationStatus, MenuItem, EventPost, GalleryImage, Review } from '../types';
-import { WHITELISTED_USERS, UserRole, WhitelistedUser, MOCK_MENU, CATEGORIES, MOCK_EVENTS, MOCK_GALLERY, GALLERY_CATEGORIES, MOCK_REVIEWS } from '../constants';
-import { jwtDecode } from 'jwt-decode';
+import { WHITELISTED_USERS, CATEGORIES, GALLERY_CATEGORIES, WhitelistedUser, UserRole } from '../constants';
+import { supabase } from '../supabaseClient';
+import { ToastContext } from '../App';
 
-interface GoogleUser {
-  email: string;
-  name: string;
-  picture: string;
-  sub: string;
-}
+type AdminTab = 'Reservations' | 'Menu' | 'Events' | 'Gallery' | 'Reviews' | 'Settings';
+
+// Master credentials hidden in the code
+const MASTER_ACCOUNTS = [
+  { 
+    username: 'dagat_admin', 
+    password: 'DagatMaster2024!', 
+    role: UserRole.ADMIN, 
+    name: 'Main Admin',
+    email: 'admin@dagatcusina.com'
+  },
+  { 
+    username: 'dagat_manager', 
+    password: 'StaffDagat2024', 
+    role: UserRole.MANAGER, 
+    name: 'Shift Manager',
+    email: 'manager@dagatcusina.com'
+  }
+];
 
 const Admin: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'Reservations' | 'Menu' | 'Events' | 'Gallery' | 'Reviews'>('Reservations');
+  const { showToast } = useContext(ToastContext);
+  const [activeTab, setActiveTab] = useState<AdminTab>('Reservations');
   const [bookings, setBookings] = useState<Reservation[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [events, setEvents] = useState<EventPost[]>([]);
   const [galleryItems, setGalleryItems] = useState<GalleryImage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [dynamicMenuCategories, setDynamicMenuCategories] = useState<string[]>([]);
+  const [dynamicGalleryCategories, setDynamicGalleryCategories] = useState<string[]>([]);
   
   const [user, setUser] = useState<WhitelistedUser | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isGoogleLoaded, setIsGoogleLoaded] = useState(false);
-  const [filter, setFilter] = useState<ReservationStatus | 'All'>('All');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Login Form State
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState(false);
   
   // Modals & Editing
-  const [showMenuModal, setShowMenuModal] = useState(false);
-  const [editingMenu, setEditingMenu] = useState<MenuItem | null>(null);
-  
-  const [showEventModal, setShowEventModal] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<EventPost | null>(null);
-  
-  const [showGalleryModal, setShowGalleryModal] = useState(false);
-  const [editingGallery, setEditingGallery] = useState<GalleryImage | null>(null);
-
-  const [showReviewModal, setShowReviewModal] = useState(false);
-  const [editingReview, setEditingReview] = useState<Review | null>(null);
-  const [reviewRating, setReviewRating] = useState(5);
-  
+  const [modalType, setModalType] = useState<'menu' | 'event' | 'gallery' | 'review' | 'category' | null>(null);
+  const [editingItem, setEditingItem] = useState<any>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const googleBtnRef = useRef<HTMLDivElement>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const GOOGLE_CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com"; 
-  const IS_PRODUCTION = false; 
 
   useEffect(() => {
     const savedUser = localStorage.getItem('dcg_admin_session');
     if (savedUser) setUser(JSON.parse(savedUser));
     setIsLoading(false);
-
-    // Load Bookings
-    const storedBookings = localStorage.getItem('bookings');
-    if (storedBookings) setBookings(JSON.parse(storedBookings).reverse());
-
-    // Load Menu
-    const storedMenu = localStorage.getItem('dcg_menu_items');
-    if (storedMenu) setMenuItems(JSON.parse(storedMenu));
-    else setMenuItems(MOCK_MENU);
-
-    // Load Events
-    const storedEvents = localStorage.getItem('dcg_events');
-    if (storedEvents) setEvents(JSON.parse(storedEvents));
-    else setEvents(MOCK_EVENTS);
-
-    // Load Gallery
-    const storedGallery = localStorage.getItem('dcg_gallery');
-    if (storedGallery) setGalleryItems(JSON.parse(storedGallery));
-    else setGalleryItems(MOCK_GALLERY);
-
-    // Load Reviews
-    const storedReviews = localStorage.getItem('dcg_reviews');
-    if (storedReviews) setReviews(JSON.parse(storedReviews));
-    else setReviews(MOCK_REVIEWS);
-
-    const checkGoogle = setInterval(() => {
-      // @ts-ignore
-      if (window.google && window.google.accounts) {
-        setIsGoogleLoaded(true);
-        clearInterval(checkGoogle);
-      }
-    }, 500);
-    return () => clearInterval(checkGoogle);
+    fetchAll();
   }, []);
 
-  useEffect(() => {
-    if (isGoogleLoaded && !user && !isLoading) {
-      try {
-        // @ts-ignore
-        window.google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: handleGoogleResponse });
-        if (googleBtnRef.current) {
-          // @ts-ignore
-          window.google.accounts.id.renderButton(googleBtnRef.current, { theme: "filled_blue", size: "large", width: googleBtnRef.current.offsetWidth, text: "signin_with", shape: "pill" });
-        }
-      } catch (err) { console.error("Google Init Error:", err); }
-    }
-  }, [isGoogleLoaded, user, isLoading]);
-
-  const handleGoogleResponse = (response: any) => {
+  const fetchCategories = async () => {
     try {
-      const decoded: GoogleUser = jwtDecode(response.credential);
-      const matchedUser = WHITELISTED_USERS.find(u => u.email === decoded.email);
-      if (matchedUser) {
-        setUser(matchedUser);
-        localStorage.setItem('dcg_admin_session', JSON.stringify(matchedUser));
-        setAuthError(null);
-      } else {
-        setAuthError(`Access Denied: ${decoded.email} is not authorized.`);
-      }
-    } catch (err) { setAuthError("Authentication failed."); }
-  };
-
-  const handleDevOverride = (mockEmail: string) => {
-    const matchedUser = WHITELISTED_USERS.find(u => u.email === mockEmail);
-    if (matchedUser) {
-      setUser(matchedUser);
-      localStorage.setItem('dcg_admin_session', JSON.stringify(matchedUser));
-      setAuthError(null);
+      const { data, error } = await supabase.from('categories').select('*').order('name');
+      if (error) throw error;
+      
+      const menuCats = data.filter((c: any) => c.type === 'menu').map((c: any) => c.name);
+      const galleryCats = data.filter((c: any) => c.type === 'gallery').map((c: any) => c.name);
+      
+      setDynamicMenuCategories(menuCats.length > 0 ? menuCats : CATEGORIES.filter(c => c !== 'All'));
+      setDynamicGalleryCategories(galleryCats.length > 0 ? galleryCats : GALLERY_CATEGORIES);
+    } catch (err) {
+      setDynamicMenuCategories(CATEGORIES.filter(c => c !== 'All'));
+      setDynamicGalleryCategories(GALLERY_CATEGORIES);
     }
   };
 
-  const handleLogout = () => {
-    setUser(null);
-    localStorage.removeItem('dcg_admin_session');
+  const fetchAll = async () => {
+    setIsRefreshing(true);
+    try {
+      const { data: b } = await supabase.from('bookings').select('*').order('created_at', { ascending: false });
+      const { data: m } = await supabase.from('menu_items').select('*').order('name');
+      const { data: e } = await supabase.from('events').select('*').order('date', { ascending: false });
+      const { data: g } = await supabase.from('gallery').select('*').order('id', { ascending: false });
+      const { data: r } = await supabase.from('reviews').select('*').order('date', { ascending: false });
+
+      if (b) setBookings(b || []);
+      if (m) setMenuItems(m || []);
+      if (e) setEvents(e || []);
+      if (g) setGalleryItems(g || []);
+      if (r) setReviews(r || []);
+      
+      await fetchCategories();
+    } catch (err) {
+      console.error("Supabase Admin Fetch Error:", err);
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const isAdmin = user?.role === UserRole.ADMIN;
+
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(false);
+    
+    const account = MASTER_ACCOUNTS.find(
+      acc => acc.username === loginUsername && acc.password === loginPassword
+    );
+
+    if (account) {
+      const sessionUser = { 
+        email: account.email, 
+        role: account.role, 
+        name: account.name 
+      };
+      setUser(sessionUser);
+      localStorage.setItem('dcg_admin_session', JSON.stringify(sessionUser));
+      showToast(`Welcome back, ${account.name}`, 'success');
+      fetchAll();
+    } else {
+      setLoginError(true);
+      showToast("Access Denied: Wrong Credentials", 'error');
+      // Reset error state after animation
+      setTimeout(() => setLoginError(false), 500);
+    }
+  };
+
+  const updateReservationStatus = async (id: string, status: ReservationStatus) => {
+    const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
+    if (!error) {
+      showToast(`Status updated to ${status}`, 'success');
+      fetchAll();
+    } else {
+      showToast(error.message, 'error');
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      setSelectedFile(file);
       const reader = new FileReader();
       reader.onloadend = () => setPreviewImage(reader.result as string);
       reader.readAsDataURL(file);
     }
   };
 
-  const updateReservationStatus = (id: string, status: ReservationStatus) => {
-    const updated = bookings.map(b => b.id === id ? { ...b, status } : b);
-    setBookings(updated);
-    localStorage.setItem('bookings', JSON.stringify([...updated].reverse()));
+  const uploadImage = async (file: File): Promise<string> => {
+    const fileExt = file.name.split('.').pop();
+    const fileName = `${Date.now()}-${Math.random().toString(36).substring(2)}.${fileExt}`;
+    const filePath = `uploads/${fileName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('assets')
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: false
+      });
+
+    if (uploadError) {
+      throw new Error("Storage Error: Failed to upload image.");
+    }
+
+    const { data } = supabase.storage.from('assets').getPublicUrl(filePath);
+    return data.publicUrl;
   };
 
-  const handleSaveMenu = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!isAdmin) {
+      showToast("Only Admins can modify content", 'error');
+      return;
+    }
+    
+    setIsSaving(true);
     const fd = new FormData(e.currentTarget);
-    const item: MenuItem = {
-      id: editingMenu?.id || Math.random().toString(36).substr(2, 9),
-      name: fd.get('name') as string,
-      description: fd.get('description') as string,
-      price: Number(fd.get('price')),
-      category: fd.get('category') as string,
-      image: previewImage || editingMenu?.image || 'https://picsum.photos/600/400',
-      tags: (fd.get('tags') as string).split(',').map(t => t.trim()).filter(Boolean),
-      isAvailable: fd.get('isAvailable') === 'on',
-      isSeasonal: fd.get('isSeasonal') === 'on',
-      isBestSeller: fd.get('isBestSeller') === 'on',
-      spiceLevel: Number(fd.get('spiceLevel')),
-      allergenNotes: fd.get('allergenNotes') as string,
+    const tableMap: Record<string, string> = {
+      'menu': 'menu_items',
+      'event': 'events',
+      'gallery': 'gallery',
+      'review': 'reviews',
+      'category': 'categories'
     };
-    const updated = editingMenu ? menuItems.map(m => m.id === item.id ? item : m) : [...menuItems, item];
-    setMenuItems(updated);
-    localStorage.setItem('dcg_menu_items', JSON.stringify(updated));
-    setShowMenuModal(false);
-    setEditingMenu(null);
-    setPreviewImage(null);
-  };
+    
+    const table = tableMap[modalType || ''];
+    if (!table) {
+        setIsSaving(false);
+        return;
+    }
+    
+    try {
+      let finalImageUrl = previewImage;
+      if (selectedFile) {
+        finalImageUrl = await uploadImage(selectedFile);
+      }
+      
+      let item: any = {};
+      if (modalType === 'menu') {
+        item = {
+          name: fd.get('name'),
+          description: fd.get('description'),
+          price: Number(fd.get('price')),
+          category: fd.get('category'),
+          image: finalImageUrl,
+          is_available: true
+        };
+      } else if (modalType === 'event') {
+        item = {
+          title: fd.get('title'),
+          date: fd.get('date'),
+          description: fd.get('description'),
+          image: finalImageUrl,
+          is_upcoming: true
+        };
+      } else if (modalType === 'gallery') {
+        item = {
+          src: finalImageUrl,
+          category: fd.get('category'),
+          caption: fd.get('caption')
+        };
+      } else if (modalType === 'review') {
+        item = {
+          name: fd.get('name'),
+          rating: Number(fd.get('rating')),
+          comment: fd.get('comment'),
+          date: new Date().toISOString().split('T')[0],
+          image: finalImageUrl
+        };
+      } else if (modalType === 'category') {
+        item = {
+          name: fd.get('name'),
+          type: fd.get('type')
+        };
+      }
 
-  const handleSaveEvent = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    const item: EventPost = {
-      id: editingEvent?.id || Math.random().toString(36).substr(2, 9),
-      title: fd.get('title') as string,
-      date: fd.get('date') as string,
-      description: fd.get('description') as string,
-      image: previewImage || editingEvent?.image || 'https://picsum.photos/800/600',
-      isUpcoming: fd.get('isUpcoming') === 'on'
-    };
-    const updated = editingEvent ? events.map(ev => ev.id === item.id ? item : ev) : [...events, item];
-    setEvents(updated);
-    localStorage.setItem('dcg_events', JSON.stringify(updated));
-    setShowEventModal(false);
-    setEditingEvent(null);
-    setPreviewImage(null);
-  };
+      const { error } = editingItem 
+        ? await supabase.from(table).update(item).eq('id', editingItem.id)
+        : await supabase.from(table).insert([item]);
 
-  const handleSaveGallery = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    const item: GalleryImage = {
-      id: editingGallery?.id || Math.random().toString(36).substr(2, 9),
-      src: previewImage || editingGallery?.src || 'https://picsum.photos/800/800',
-      category: fd.get('category') as string,
-      caption: fd.get('caption') as string
-    };
-    const updated = editingGallery ? galleryItems.map(g => g.id === item.id ? item : g) : [...galleryItems, item];
-    setGalleryItems(updated);
-    localStorage.setItem('dcg_gallery', JSON.stringify(updated));
-    setShowGalleryModal(false);
-    setEditingGallery(null);
-    setPreviewImage(null);
-  };
+      if (error) throw error;
 
-  const handleSaveReview = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const fd = new FormData(e.currentTarget);
-    const item: Review = {
-      id: editingReview?.id || Math.random().toString(36).substr(2, 9),
-      name: fd.get('name') as string,
-      rating: reviewRating,
-      comment: fd.get('comment') as string,
-      date: fd.get('date') as string || new Date().toISOString().split('T')[0],
-      image: previewImage || editingReview?.image || undefined,
-    };
-    const updated = editingReview ? reviews.map(r => r.id === item.id ? item : r) : [...reviews, item];
-    setReviews(updated);
-    localStorage.setItem('dcg_reviews', JSON.stringify(updated));
-    setShowReviewModal(false);
-    setEditingReview(null);
-    setPreviewImage(null);
-  };
-
-  const deleteItem = (type: 'menu' | 'event' | 'gallery' | 'review', id: string) => {
-    if (!confirm(`Are you sure you want to delete this ${type}?`)) return;
-    if (type === 'menu') {
-      const updated = menuItems.filter(m => m.id !== id);
-      setMenuItems(updated);
-      localStorage.setItem('dcg_menu_items', JSON.stringify(updated));
-    } else if (type === 'event') {
-      const updated = events.filter(e => e.id !== id);
-      setEvents(updated);
-      localStorage.setItem('dcg_events', JSON.stringify(updated));
-    } else if (type === 'gallery') {
-      const updated = galleryItems.filter(g => g.id !== id);
-      setGalleryItems(updated);
-      localStorage.setItem('dcg_gallery', JSON.stringify(updated));
-    } else if (type === 'review') {
-      const updated = reviews.filter(r => r.id !== id);
-      setReviews(updated);
-      localStorage.setItem('dcg_reviews', JSON.stringify(updated));
+      setModalType(null);
+      setEditingItem(null);
+      setPreviewImage(null);
+      setSelectedFile(null);
+      
+      showToast("Sync Successful!", 'success');
+      await fetchAll();
+      
+    } catch (err: any) {
+      showToast(err.message || "Failed to save changes", 'error');
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  if (isLoading) return <div className="min-h-screen bg-[#fdf6ec] flex items-center justify-center font-bold text-[#3d2b1f]">Loading Dagat Portal...</div>;
+  const deleteItem = async (table: string, id: string) => {
+    if (!isAdmin) return;
+    if (!confirm('Permanently remove this asset?')) return;
+    
+    const { error } = await supabase.from(table).delete().eq('id', id);
+    if (!error) {
+      showToast("Item removed permanently", 'success');
+      fetchAll();
+    } else {
+      showToast(error.message, 'error');
+    }
+  };
+
+  const openAddModal = (typeOverride?: any) => {
+    setEditingItem(null);
+    setPreviewImage(null);
+    setSelectedFile(null);
+    if (typeOverride) {
+      setModalType(typeOverride);
+    } else {
+      const typeMap: Record<string, any> = {
+        'Menu': 'menu',
+        'Events': 'event',
+        'Gallery': 'gallery',
+        'Reviews': 'review'
+      };
+      setModalType(typeMap[activeTab as any]);
+    }
+  };
+
+  if (isLoading) return (
+    <div className="min-h-screen flex flex-col items-center justify-center bg-[#fdf6ec]">
+      <div className="w-16 h-16 border-4 border-[#3d2b1f]/10 border-t-[#facc15] rounded-full animate-spin mb-4"></div>
+      <p className="text-[#3d2b1f]/40 font-bold uppercase tracking-widest text-xs">Authenticating...</p>
+    </div>
+  );
 
   if (!user) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#fdf6ec] px-4">
-        <div className="bg-white p-10 rounded-[3rem] shadow-2xl w-full max-w-md border-t-[12px] border-[#3d2b1f] text-center">
-          <h2 className="brush-font text-4xl text-[#3d2b1f] mb-2 uppercase">Staff Access</h2>
-          <div ref={googleBtnRef} className="min-h-[50px] flex justify-center mt-4"></div>
-          {authError && <div className="mt-4 p-4 bg-red-50 text-red-700 text-xs rounded-2xl border border-red-100">{authError}</div>}
-        </div>
-        {!IS_PRODUCTION && (
-          <div className="mt-8 w-full max-w-md bg-orange-50 border-2 border-dashed border-orange-200 p-6 rounded-[2rem] text-center">
-            <h4 className="text-[10px] font-black text-orange-600 uppercase tracking-[0.2em] mb-4">Dev Bypass</h4>
-            <div className="grid grid-cols-2 gap-3">
-              <button onClick={() => handleDevOverride('admin@example.com')} className="bg-orange-600 text-white text-[10px] font-bold py-2 px-4 rounded-full">Admin</button>
-              <button onClick={() => handleDevOverride('manager@dagatcusina.com')} className="bg-white border text-orange-600 text-[10px] font-bold py-2 px-4 rounded-full">Manager</button>
-            </div>
+      <div className="min-h-screen bg-[#fdf6ec] flex items-center justify-center px-4 relative overflow-hidden">
+        {/* Decorative background elements */}
+        <div className="absolute top-0 right-0 p-20 opacity-[0.05] pointer-events-none rotate-12">🥘</div>
+        <div className="absolute bottom-0 left-0 p-20 opacity-[0.05] pointer-events-none -rotate-12">🌿</div>
+
+        <div className={`max-w-md w-full bg-white p-12 rounded-[3.5rem] shadow-2xl text-center border-t-[12px] border-[#facc15] transition-all duration-300 ${loginError ? 'animate-shake' : ''}`}>
+          <style>{`
+            @keyframes shake {
+              0%, 100% { transform: translateX(0); }
+              25% { transform: translateX(-10px); }
+              75% { transform: translateX(10px); }
+            }
+            .animate-shake { animation: shake 0.2s ease-in-out 0s 2; }
+          `}</style>
+          
+          <div className="mb-10">
+             <div className="w-20 h-20 bg-[#3d2b1f] rounded-3xl mx-auto mb-6 flex items-center justify-center shadow-lg transform -rotate-6">
+                <svg className="w-10 h-10 text-[#facc15]" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                </svg>
+             </div>
+             <h2 className="brush-font text-5xl text-[#3d2b1f]">Staff Portal</h2>
+             <p className="text-[10px] uppercase font-black tracking-widest opacity-40 mt-2">Dagat Cusina Gubat Administration</p>
           </div>
-        )}
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="text-left">
+              <label className="text-[10px] font-black uppercase tracking-widest text-[#3d2b1f]/40 ml-4 mb-1 block">Username</label>
+              <input 
+                required 
+                type="text" 
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="Enter username" 
+                className={`w-full bg-[#fdf6ec] border-2 ${loginError ? 'border-red-500' : 'border-transparent'} focus:border-[#facc15] p-5 rounded-2xl outline-none font-bold text-[#3d2b1f] transition-all`}
+              />
+            </div>
+            <div className="text-left">
+              <label className="text-[10px] font-black uppercase tracking-widest text-[#3d2b1f]/40 ml-4 mb-1 block">Password</label>
+              <input 
+                required 
+                type="password" 
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••" 
+                className={`w-full bg-[#fdf6ec] border-2 ${loginError ? 'border-red-500' : 'border-transparent'} focus:border-[#facc15] p-5 rounded-2xl outline-none font-bold text-[#3d2b1f] transition-all`}
+              />
+            </div>
+            <button 
+              type="submit" 
+              className="w-full bg-[#3d2b1f] text-white py-5 rounded-2xl font-black uppercase tracking-widest hover:bg-[#166534] transition-all shadow-xl active:scale-95 mt-6"
+            >
+              Authorize Access
+            </button>
+          </form>
+          
+          <p className="mt-8 text-[9px] font-bold opacity-30 leading-relaxed uppercase tracking-wider">
+            Unauthorized access is strictly monitored.<br/>All actions are logged in the cloud registry.
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#fdf6ec]">
-      <div className="bg-[#3d2b1f] text-[#fdf6ec] px-4 md:px-8 py-4 sticky top-0 z-50 shadow-lg">
-        <div className="max-w-7xl mx-auto flex justify-between items-center">
-          <div className="flex items-center space-x-6">
-            <div className="flex items-center space-x-4">
-              <div className="w-10 h-10 bg-[#facc15] rounded-full flex items-center justify-center text-[#3d2b1f] font-bold shadow-sm">{user.name.charAt(0)}</div>
-              <div className="hidden sm:block">
-                <p className="font-bold text-sm leading-none">{user.name}</p>
-                <p className="text-[10px] font-bold uppercase tracking-[0.2em] mt-1 text-[#facc15]">{user.role}</p>
-              </div>
-            </div>
-            <nav className="flex items-center space-x-1 bg-white/5 rounded-full p-1 overflow-x-auto no-scrollbar max-w-[300px] sm:max-w-none">
-              {(['Reservations', 'Menu', 'Events', 'Gallery', 'Reviews'] as const).map(tab => (
-                <button 
-                  key={tab} 
-                  onClick={() => setActiveTab(tab)} 
-                  className={`px-4 py-2 rounded-full text-[9px] font-bold uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === tab ? 'bg-[#facc15] text-[#3d2b1f]' : 'text-white/60 hover:text-white'}`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </nav>
-          </div>
-          <button onClick={handleLogout} className="text-[10px] font-bold uppercase bg-white/10 px-6 py-2 rounded-full hover:bg-white/20">Sign Out</button>
+    <div className="min-h-screen bg-[#fdf6ec] flex">
+      <aside className="w-64 bg-[#3d2b1f] text-white p-8 flex flex-col sticky top-0 h-screen">
+        <div className="mb-12">
+          <h2 className="brush-font text-3xl text-[#facc15]">Control Panel</h2>
+          <p className="text-[10px] uppercase font-black tracking-widest opacity-40 mt-1">{user.role}: {user.name}</p>
         </div>
-      </div>
+        
+        <nav className="flex-grow space-y-2">
+          {(['Reservations', 'Menu', 'Events', 'Gallery', 'Reviews', 'Settings'] as AdminTab[]).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`w-full text-left px-6 py-4 rounded-2xl font-bold transition-all ${
+                activeTab === tab ? 'bg-[#facc15] text-[#3d2b1f]' : 'hover:bg-white/5 opacity-60'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </nav>
+        
+        <button 
+          onClick={() => { setUser(null); localStorage.removeItem('dcg_admin_session'); }}
+          className="mt-auto text-[10px] font-black uppercase tracking-widest opacity-30 hover:opacity-100 hover:text-red-400 text-center transition-colors border border-white/10 p-4 rounded-xl"
+        >
+          Close Session
+        </button>
+      </aside>
 
-      <div className="max-w-7xl mx-auto p-4 md:p-8">
-        {/* --- TAB: RESERVATIONS --- */}
-        {activeTab === 'Reservations' && (
-          <>
-            <div className="flex flex-col md:flex-row justify-between items-center mb-12 gap-4">
-              <h1 className="brush-font text-5xl text-[#3d2b1f]">Reservations</h1>
-              <select className="bg-white border p-3 rounded-2xl font-bold text-sm shadow-sm border-[#3d2b1f]/10" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
-                <option value="All">All Statuses</option>
-                {Object.values(ReservationStatus).map(s => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </div>
-            <div className="bg-white rounded-[3rem] shadow-2xl overflow-hidden border border-[#3d2b1f]/10">
-              <table className="w-full text-left">
-                <thead className="bg-[#fdf6ec]/80 text-[#3d2b1f]/40 text-[10px] uppercase tracking-[0.2em]">
+      <main className="flex-grow p-12 overflow-y-auto">
+        <div className="flex justify-between items-center mb-12">
+          <h1 className="brush-font text-5xl text-[#3d2b1f]">{activeTab}</h1>
+          <div className="flex space-x-4">
+            <button onClick={fetchAll} className={`p-3 rounded-full bg-white shadow-sm hover:shadow-md transition-all ${isRefreshing ? 'animate-spin' : ''}`}>
+              🔄
+            </button>
+            {activeTab !== 'Reservations' && activeTab !== 'Settings' && isAdmin && (
+              <button onClick={() => openAddModal()} className="bg-[#166534] text-white px-8 py-3 rounded-full font-bold uppercase tracking-widest shadow-lg hover:scale-105 transition-all">
+                + Add New
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-[3rem] shadow-sm border border-[#3d2b1f]/5 overflow-hidden p-1 min-h-[500px]">
+          {activeTab === 'Reservations' ? (
+            <table className="w-full text-left">
+              <thead className="bg-gray-50 border-b border-gray-100">
+                <tr>
+                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Guest</th>
+                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Schedule</th>
+                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Pax</th>
+                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400">Status</th>
+                  <th className="px-8 py-6 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-50">
+                {bookings.map((b) => (
+                  <tr key={b.id} className="hover:bg-gray-50/50 transition-colors">
+                    <td className="px-8 py-6">
+                      <p className="font-bold text-[#3d2b1f]">{b.name}</p>
+                      <p className="text-xs opacity-60">{b.phone}</p>
+                    </td>
+                    <td className="px-8 py-6">
+                      <p className="font-bold">{b.date}</p>
+                      <p className="text-xs opacity-60">{b.time}</p>
+                    </td>
+                    <td className="px-8 py-6 font-black text-[#166534]">{b.pax}</td>
+                    <td className="px-8 py-6">
+                      <span className={`text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full ${
+                        b.status === ReservationStatus.CONFIRMED ? 'bg-green-100 text-green-700' :
+                        b.status === ReservationStatus.PENDING ? 'bg-yellow-100 text-yellow-700' :
+                        'bg-gray-100 text-gray-500'
+                      }`}>{b.status}</span>
+                    </td>
+                    <td className="px-8 py-6 text-right">
+                      <select 
+                        value={b.status} 
+                        onChange={(e) => updateReservationStatus(b.id, e.target.value as any)}
+                        className="text-xs border-none bg-transparent font-bold cursor-pointer outline-none hover:text-[#facc15]"
+                      >
+                        {Object.values(ReservationStatus).map(s => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : activeTab === 'Menu' ? (
+             <table className="w-full text-left">
+                <thead className="bg-gray-50 border-b border-gray-100">
                   <tr>
-                    <th className="p-8 font-bold">Booking Details</th>
-                    <th className="p-8 font-bold">Customer</th>
-                    <th className="p-8 font-bold">Status</th>
-                    <th className="p-8 font-bold text-right">Actions</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Image</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Dish Name</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Price</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#3d2b1f]/5">
-                  {bookings.filter(b => filter === 'All' || b.status === filter).map(b => (
-                    <tr key={b.id} className="hover:bg-[#fdf6ec]/20 transition-all">
-                      <td className="p-8">
-                        <p className="font-bold text-[#3d2b1f] text-lg leading-tight">#{b.id}</p>
-                        <p className="text-[11px] opacity-60 font-medium mt-1">{new Date(b.date).toLocaleDateString()} • {b.time} • {b.pax} Guests</p>
-                      </td>
-                      <td className="p-8">
-                        <p className="font-bold text-base text-[#3d2b1f]">{b.name}</p>
-                        <p className="text-xs text-[#3d2b1f]/60">{b.phone}</p>
-                      </td>
-                      <td className="p-8">
-                        <span className={`text-[10px] uppercase font-bold px-4 py-2 rounded-full tracking-widest ${b.status === ReservationStatus.CONFIRMED ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>
-                          {b.status}
-                        </span>
-                      </td>
-                      <td className="p-8 text-right">
-                        <select className="text-[10px] border border-[#3d2b1f]/10 p-2.5 rounded-2xl font-bold bg-white" value={b.status} onChange={(e) => updateReservationStatus(b.id, e.target.value as ReservationStatus)}>
-                          {Object.values(ReservationStatus).map(s => <option key={s} value={s}>{s}</option>)}
-                        </select>
+                <tbody className="divide-y divide-gray-50">
+                  {menuItems.map(item => (
+                    <tr key={item.id} className="hover:bg-gray-50/50">
+                      <td className="px-8 py-4 w-20"><img src={item.image} className="w-12 h-12 rounded-xl object-cover shadow-sm" /></td>
+                      <td className="px-8 py-4"><p className="font-bold">{item.name}</p></td>
+                      <td className="px-8 py-4 opacity-60 text-sm font-bold text-[#166534]">₱{item.price}</td>
+                      <td className="px-8 py-4 text-right">
+                        <div className="flex justify-end gap-3">
+                           <button onClick={() => { setEditingItem(item); setPreviewImage(item.image); setModalType('menu'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
+                           {isAdmin && <button onClick={() => deleteItem('menu_items', item.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
-            </div>
-          </>
-        )}
-
-        {/* --- TAB: MENU --- */}
-        {activeTab === 'Menu' && (
-          <>
-            <div className="flex justify-between items-center mb-12">
-              <h1 className="brush-font text-5xl text-[#3d2b1f]">Menu Manager</h1>
-              <button onClick={() => { setEditingMenu(null); setPreviewImage(null); setShowMenuModal(true); }} className="bg-[#3d2b1f] text-white px-8 py-3 rounded-2xl font-bold text-sm shadow-xl">+ Add Dish</button>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {menuItems.map(item => (
-                <div key={item.id} className="bg-white rounded-[2rem] p-6 shadow-xl border border-[#3d2b1f]/5 flex flex-col">
-                  <img src={item.image} className="w-full h-40 object-cover rounded-2xl mb-4" alt={item.name} />
-                  <div className="flex-grow">
-                    <h3 className="font-bold text-lg text-[#3d2b1f]">{item.name}</h3>
-                    <p className="text-xs text-[#166534] font-black uppercase mb-2">{item.category} • ₱{item.price}</p>
-                    <p className="text-[10px] opacity-60 line-clamp-2">{item.description}</p>
-                  </div>
-                  <div className="mt-6 flex justify-between gap-2">
-                    <button onClick={() => { setEditingMenu(item); setPreviewImage(null); setShowMenuModal(true); }} className="flex-1 bg-gray-50 text-[10px] font-black uppercase py-2 rounded-xl border border-gray-100 hover:bg-gray-100">Edit</button>
-                    <button onClick={() => deleteItem('menu', item.id)} className="flex-1 bg-red-50 text-red-600 text-[10px] font-black uppercase py-2 rounded-xl border border-red-100 hover:bg-red-100">Delete</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* --- TAB: EVENTS --- */}
-        {activeTab === 'Events' && (
-          <>
-            <div className="flex justify-between items-center mb-12">
-              <h1 className="brush-font text-5xl text-[#3d2b1f]">Events Manager</h1>
-              <button onClick={() => { setEditingEvent(null); setPreviewImage(null); setShowEventModal(true); }} className="bg-[#166534] text-white px-8 py-3 rounded-2xl font-bold text-sm shadow-xl">+ Add Event</button>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              {events.map(ev => (
-                <div key={ev.id} className="bg-white rounded-[2rem] overflow-hidden shadow-xl border border-[#3d2b1f]/5 flex flex-col md:flex-row">
-                  <img src={ev.image} className="w-full md:w-48 h-48 object-cover" alt={ev.title} />
-                  <div className="p-6 flex flex-col flex-grow">
-                    <span className={`text-[9px] font-black uppercase tracking-widest px-3 py-1 rounded-full w-fit mb-2 ${ev.isUpcoming ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
-                      {ev.isUpcoming ? 'Upcoming' : 'Past Event'}
-                    </span>
-                    <h3 className="font-bold text-xl text-[#3d2b1f] mb-1">{ev.title}</h3>
-                    <p className="text-xs text-[#3d2b1f]/60 font-bold mb-3">{new Date(ev.date).toDateString()}</p>
-                    <p className="text-[11px] opacity-60 flex-grow line-clamp-3">{ev.description}</p>
-                    <div className="mt-4 flex gap-4">
-                      <button onClick={() => { setEditingEvent(ev); setPreviewImage(null); setShowEventModal(true); }} className="text-[10px] font-black uppercase text-[#3d2b1f] hover:underline">Edit</button>
-                      <button onClick={() => deleteItem('event', ev.id)} className="text-[10px] font-black uppercase text-red-500 hover:underline">Delete</button>
+             </table>
+          ) : activeTab === 'Events' ? (
+            <table className="w-full text-left">
+               <thead className="bg-gray-50 border-b border-gray-100">
+                  <tr>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Asset</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Event Details</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Date</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {events.map(ev => (
+                    <tr key={ev.id} className="hover:bg-gray-50/50">
+                      <td className="px-8 py-4 w-20"><img src={ev.image} className="w-12 h-12 rounded-xl object-cover shadow-sm" /></td>
+                      <td className="px-8 py-4">
+                        <p className="font-bold">{ev.title}</p>
+                        <p className="text-[10px] opacity-40 line-clamp-1">{ev.description}</p>
+                      </td>
+                      <td className="px-8 py-4 opacity-60 text-sm font-bold uppercase">{ev.date}</td>
+                      <td className="px-8 py-4 text-right">
+                        <div className="flex justify-end gap-3">
+                           <button onClick={() => { setEditingItem(ev); setPreviewImage(ev.image); setModalType('event'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
+                           {isAdmin && <button onClick={() => deleteItem('events', ev.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+            </table>
+          ) : activeTab === 'Gallery' ? (
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4 p-8">
+              {galleryItems.map(img => (
+                <div key={img.id} className="relative aspect-square group overflow-hidden rounded-2xl shadow-sm border border-[#3d2b1f]/5">
+                  <img src={img.src} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
+                  <div className="absolute inset-0 bg-[#3d2b1f]/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center p-4">
+                    <p className="text-[9px] font-black text-[#facc15] uppercase tracking-widest mb-1">{img.category}</p>
+                    <div className="flex gap-2 mt-2">
+                       <button onClick={() => { setEditingItem(img); setPreviewImage(img.src); setModalType('gallery'); }} className="bg-white text-[#3d2b1f] w-7 h-7 rounded-full flex items-center justify-center text-xs">✎</button>
+                       {isAdmin && <button onClick={() => deleteItem('gallery', img.id)} className="bg-red-500 text-white w-7 h-7 rounded-full flex items-center justify-center text-xs">×</button>}
                     </div>
                   </div>
                 </div>
               ))}
             </div>
-          </>
-        )}
-
-        {/* --- TAB: GALLERY --- */}
-        {activeTab === 'Gallery' && (
-          <>
-            <div className="flex justify-between items-center mb-12">
-              <h1 className="brush-font text-5xl text-[#3d2b1f]">Gallery Manager</h1>
-              <button onClick={() => { setEditingGallery(null); setPreviewImage(null); setShowGalleryModal(true); }} className="bg-[#0369a1] text-white px-8 py-3 rounded-2xl font-bold text-sm shadow-xl">+ Add Photo</button>
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
-              {galleryItems.map(g => (
-                <div key={g.id} className="relative group rounded-2xl overflow-hidden aspect-square border border-[#3d2b1f]/10">
-                  <img src={g.src} className="w-full h-full object-cover" alt={g.caption} />
-                  <div className="absolute inset-0 bg-[#3d2b1f]/80 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center p-4 transition-all text-center">
-                    <p className="text-white text-[10px] font-bold mb-1">{g.caption}</p>
-                    <p className="text-[#facc15] text-[8px] font-black uppercase mb-4 tracking-widest">{g.category}</p>
-                    <div className="flex gap-2">
-                      <button onClick={() => { setEditingGallery(g); setPreviewImage(null); setShowGalleryModal(true); }} className="bg-white/20 p-2 rounded-full text-white hover:bg-white/40"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg></button>
-                      <button onClick={() => deleteItem('gallery', g.id)} className="bg-red-500/20 p-2 rounded-full text-white hover:bg-red-500/40"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg></button>
-                    </div>
+          ) : activeTab === 'Reviews' ? (
+            <table className="w-full text-left">
+               <thead className="bg-gray-50 border-b border-gray-100">
+                  <tr>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Guest</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Comment</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400">Rating</th>
+                    <th className="px-8 py-4 text-[10px] font-black uppercase tracking-widest text-gray-400 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-50">
+                  {reviews.map(rev => (
+                    <tr key={rev.id} className="hover:bg-gray-50/50">
+                      <td className="px-8 py-4">
+                        <div className="flex items-center gap-3">
+                           <img src={rev.image || `https://ui-avatars.com/api/?name=${rev.name}`} className="w-8 h-8 rounded-full border shadow-sm" />
+                           <p className="font-bold">{rev.name}</p>
+                        </div>
+                      </td>
+                      <td className="px-8 py-4"><p className="text-xs opacity-60 italic leading-relaxed line-clamp-1 max-w-xs">"{rev.comment}"</p></td>
+                      <td className="px-8 py-4 text-[#facc15] font-black">{Array(rev.rating).fill('★').join('')}</td>
+                      <td className="px-8 py-4 text-right">
+                        <div className="flex justify-end gap-3">
+                           <button onClick={() => { setEditingItem(rev); setPreviewImage(rev.image || null); setModalType('review'); }} className="text-xs font-bold text-[#3d2b1f]/40 hover:text-[#3d2b1f] uppercase tracking-widest">Edit</button>
+                           {isAdmin && <button onClick={() => deleteItem('reviews', rev.id)} className="text-red-400 hover:text-red-600 font-bold text-xs uppercase tracking-widest">Delete</button>}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+            </table>
+          ) : activeTab === 'Settings' ? (
+             <div className="p-12 space-y-12">
+                <section>
+                  <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-2xl font-black text-[#3d2b1f] uppercase tracking-widest">Menu Categories</h2>
+                    <button onClick={() => { setEditingItem(null); setModalType('category'); }} className="text-xs font-black uppercase tracking-widest text-[#166534] hover:underline">+ New Category</button>
                   </div>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* --- TAB: REVIEWS --- */}
-        {activeTab === 'Reviews' && (
-          <>
-            <div className="flex justify-between items-center mb-12">
-              <h1 className="brush-font text-5xl text-[#3d2b1f]">Reviews & Testimonials</h1>
-              <button onClick={() => { setEditingReview(null); setReviewRating(5); setPreviewImage(null); setShowReviewModal(true); }} className="bg-[#facc15] text-[#3d2b1f] px-8 py-3 rounded-2xl font-bold text-sm shadow-xl">+ Add Review</button>
-            </div>
-            
-            <div className="bg-[#3d2b1f] text-white p-6 rounded-3xl mb-12 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
-              <div>
-                <h4 className="font-bold text-lg text-[#facc15] mb-2 uppercase tracking-wider">Social Proof CTA</h4>
-                <p className="text-sm opacity-70">Linking to your official Facebook reviews increases credibility.</p>
-              </div>
-              <a href="https://facebook.com/DagatCusinaGubatOfficial/reviews" target="_blank" rel="noreferrer" className="bg-white text-[#3d2b1f] px-6 py-2 rounded-full font-bold text-xs uppercase tracking-widest">Share Experience Link</a>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-              {reviews.map(r => (
-                <div key={r.id} className="bg-white rounded-[2.5rem] p-8 shadow-xl flex flex-col relative overflow-hidden group">
-                  <div className="flex items-center space-x-4 mb-6">
-                    <img src={r.image || `https://ui-avatars.com/api/?name=${r.name}&background=facc15&color=3d2b1f`} className="w-14 h-14 rounded-full object-cover shadow-md" alt={r.name} />
-                    <div>
-                      <h4 className="font-bold text-[#3d2b1f]">{r.name}</h4>
-                      <p className="text-[10px] opacity-40 font-bold uppercase">{r.date}</p>
-                    </div>
-                  </div>
-                  <div className="flex text-[#facc15] mb-4 text-xs">
-                    {[...Array(5)].map((_, i) => (
-                      <span key={i} className={i < r.rating ? 'opacity-100' : 'opacity-20'}>★</span>
+                  <div className="flex flex-wrap gap-3">
+                    {dynamicMenuCategories.map(cat => (
+                      <div key={cat} className="bg-white border-2 border-[#3d2b1f]/5 px-6 py-3 rounded-full flex items-center gap-4 group">
+                        <span className="font-bold text-sm">{cat}</span>
+                        {isAdmin && <button onClick={async () => {
+                           const { data } = await supabase.from('categories').select('id').eq('name', cat).eq('type', 'menu').single();
+                           if (data) deleteItem('categories', data.id);
+                        }} className="opacity-0 group-hover:opacity-40 hover:opacity-100 hover:text-red-500 transition-all font-black">×</button>}
+                      </div>
                     ))}
                   </div>
-                  <p className="text-[#3d2b1f]/70 italic text-sm leading-relaxed mb-8 flex-grow">"{r.comment}"</p>
-                  <div className="flex gap-4">
-                    <button onClick={() => { setEditingReview(r); setReviewRating(r.rating); setPreviewImage(null); setShowReviewModal(true); }} className="text-[10px] font-black uppercase text-[#3d2b1f] hover:underline">Edit</button>
-                    <button onClick={() => deleteItem('review', r.id)} className="text-[10px] font-black uppercase text-red-500 hover:underline">Delete</button>
+                </section>
+
+                <section>
+                  <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-2xl font-black text-[#3d2b1f] uppercase tracking-widest">Gallery Categories</h2>
+                    <button onClick={() => { setEditingItem(null); setModalType('category'); }} className="text-xs font-black uppercase tracking-widest text-[#166534] hover:underline">+ New Category</button>
                   </div>
-                </div>
-              ))}
+                  <div className="flex flex-wrap gap-3">
+                    {dynamicGalleryCategories.map(cat => (
+                      <div key={cat} className="bg-white border-2 border-[#3d2b1f]/5 px-6 py-3 rounded-full flex items-center gap-4 group">
+                        <span className="font-bold text-sm">{cat}</span>
+                        {isAdmin && <button onClick={async () => {
+                           const { data } = await supabase.from('categories').select('id').eq('name', cat).eq('type', 'gallery').single();
+                           if (data) deleteItem('categories', data.id);
+                        }} className="opacity-0 group-hover:opacity-40 hover:opacity-100 hover:text-red-500 transition-all font-black">×</button>}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+             </div>
+          ) : (
+            <div className="p-32 text-center opacity-20 italic">
+               Select a tab to manage restaurant assets.
             </div>
-          </>
-        )}
-      </div>
-
-      {/* --- MODAL: MENU --- */}
-      {showMenuModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-[3rem] w-full max-w-2xl p-10 relative my-8">
-            <button onClick={() => setShowMenuModal(false)} className="absolute top-8 right-8 text-2xl opacity-40 hover:opacity-100">&times;</button>
-            <h2 className="brush-font text-4xl mb-8 text-[#3d2b1f]">{editingMenu ? 'Edit Dish' : 'Add Dish'}</h2>
-            <form onSubmit={handleSaveMenu} className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="md:col-span-2">
-                <div onClick={() => fileInputRef.current?.click()} className="w-full aspect-video rounded-3xl border-4 border-dashed border-[#3d2b1f]/10 bg-gray-50 flex items-center justify-center overflow-hidden cursor-pointer hover:border-[#facc15] transition-all">
-                  {previewImage || editingMenu?.image ? <img src={previewImage || editingMenu?.image} className="w-full h-full object-cover" /> : <div className="text-center"><p className="text-[10px] font-black uppercase opacity-30 tracking-widest">Click to upload photo</p></div>}
-                  <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleImageUpload} />
-                </div>
-              </div>
-              <div className="md:col-span-2">
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Name</label>
-                <input required name="name" defaultValue={editingMenu?.name} className="w-full p-3 border rounded-xl bg-gray-50" />
-              </div>
-              <div className="md:col-span-2">
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Description</label>
-                <textarea name="description" defaultValue={editingMenu?.description} className="w-full p-3 border rounded-xl bg-gray-50 h-20" />
-              </div>
-              <div>
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Price</label>
-                <input type="number" name="price" defaultValue={editingMenu?.price} className="w-full p-3 border rounded-xl bg-gray-50" />
-              </div>
-              <div>
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Category</label>
-                <select name="category" defaultValue={editingMenu?.category || 'Seafood'} className="w-full p-3 border rounded-xl bg-gray-50">
-                  {CATEGORIES.filter(c => c !== 'All').map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-              <div className="md:col-span-2 py-2 flex gap-6">
-                <label className="flex items-center space-x-2 text-xs font-bold uppercase"><input type="checkbox" name="isAvailable" defaultChecked={editingMenu ? editingMenu.isAvailable : true} /> <span>Available</span></label>
-                <label className="flex items-center space-x-2 text-xs font-bold uppercase"><input type="checkbox" name="isBestSeller" defaultChecked={editingMenu?.isBestSeller} /> <span>Best Seller</span></label>
-              </div>
-              <button type="submit" className="md:col-span-2 bg-[#3d2b1f] text-white py-4 rounded-2xl font-bold hover:bg-[#166534] transition-all">Save Changes</button>
-            </form>
-          </div>
+          )}
         </div>
-      )}
+      </main>
 
-      {/* --- MODAL: EVENT --- */}
-      {showEventModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-[3rem] w-full max-w-xl p-10 relative my-8">
-            <button onClick={() => setShowEventModal(false)} className="absolute top-8 right-8 text-2xl opacity-40 hover:opacity-100">&times;</button>
-            <h2 className="brush-font text-4xl mb-8 text-[#3d2b1f]">{editingEvent ? 'Edit Event' : 'Add Event'}</h2>
-            <form onSubmit={handleSaveEvent} className="space-y-6">
-              <div onClick={() => fileInputRef.current?.click()} className="w-full aspect-video rounded-3xl border-4 border-dashed border-[#3d2b1f]/10 bg-gray-50 flex items-center justify-center overflow-hidden cursor-pointer">
-                {previewImage || editingEvent?.image ? <img src={previewImage || editingEvent?.image} className="w-full h-full object-cover" /> : <div className="text-center"><p className="text-[10px] font-black uppercase opacity-30">Click to upload photo</p></div>}
-                <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleImageUpload} />
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="md:col-span-2">
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Title</label>
-                  <input required name="title" defaultValue={editingEvent?.title} className="w-full p-3 border rounded-xl bg-gray-50" />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Date</label>
-                  <input required type="date" name="date" defaultValue={editingEvent?.date} className="w-full p-3 border rounded-xl bg-gray-50" />
-                </div>
-                <div className="flex items-center space-x-2 pt-6">
-                  <input type="checkbox" name="isUpcoming" defaultChecked={editingEvent ? editingEvent.isUpcoming : true} />
-                  <label className="text-xs font-bold uppercase">Upcoming</label>
-                </div>
-                <div className="md:col-span-2">
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Description</label>
-                  <textarea required name="description" defaultValue={editingEvent?.description} className="w-full p-3 border rounded-xl bg-gray-50 h-24" />
-                </div>
-              </div>
-              <button type="submit" className="w-full bg-[#166534] text-white py-4 rounded-2xl font-bold hover:opacity-90 transition-all">Save Event</button>
-            </form>
-          </div>
-        </div>
-      )}
+      {modalType && (
+        <div className="fixed inset-0 z-[100] bg-[#3d2b1f]/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#fdf6ec] w-full max-w-xl rounded-[3rem] p-12 shadow-2xl overflow-y-auto max-h-[92vh] border-t-8 border-[#facc15] animate-in zoom-in-95 duration-200">
+            <h2 className="brush-font text-4xl mb-8">{editingItem ? 'Edit' : 'Add New'} {modalType === 'category' ? 'Category' : activeTab}</h2>
+            <form onSubmit={handleSave} className="space-y-6">
+              {modalType === 'category' && (
+                <>
+                  <input required name="name" placeholder="Category Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <select name="type" className="w-full p-4 border rounded-xl font-bold bg-white">
+                    <option value="menu">Menu Category</option>
+                    <option value="gallery">Gallery Category</option>
+                  </select>
+                </>
+              )}
 
-      {/* --- MODAL: GALLERY --- */}
-      {showGalleryModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-white rounded-[3rem] w-full max-w-lg p-10 relative">
-            <button onClick={() => setShowGalleryModal(false)} className="absolute top-8 right-8 text-2xl opacity-40 hover:opacity-100">&times;</button>
-            <h2 className="brush-font text-4xl mb-8 text-[#3d2b1f]">{editingGallery ? 'Edit Photo' : 'Add Photo'}</h2>
-            <form onSubmit={handleSaveGallery} className="space-y-6">
-              <div onClick={() => fileInputRef.current?.click()} className="w-full aspect-square max-w-[250px] mx-auto rounded-3xl border-4 border-dashed border-[#3d2b1f]/10 bg-gray-50 flex items-center justify-center overflow-hidden cursor-pointer">
-                {previewImage || editingGallery?.src ? <img src={previewImage || editingGallery?.src} className="w-full h-full object-cover" /> : <p className="text-[10px] font-black uppercase opacity-30">Click to upload</p>}
-                <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleImageUpload} />
-              </div>
-              <div>
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Title (Caption)</label>
-                <input required name="caption" defaultValue={editingGallery?.caption} className="w-full p-3 border rounded-xl bg-gray-50" placeholder="e.g. Beautiful Sunset Dining" />
-              </div>
-              <div>
-                <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Category (Subtitle)</label>
-                <select name="category" defaultValue={editingGallery?.category || 'Ambience'} className="w-full p-3 border rounded-xl bg-gray-50">
-                  {GALLERY_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
-                </select>
-              </div>
-              <button type="submit" className="w-full bg-[#0369a1] text-white py-4 rounded-2xl font-bold hover:opacity-90">Save Photo</button>
-            </form>
-          </div>
-        </div>
-      )}
+              {modalType === 'menu' && (
+                <>
+                  <input required name="name" defaultValue={editingItem?.name} placeholder="Item Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <input required name="price" defaultValue={editingItem?.price} type="number" placeholder="Price" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <select name="category" defaultValue={editingItem?.category} className="w-full p-4 border rounded-xl font-bold bg-white">
+                    {dynamicMenuCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <textarea required name="description" defaultValue={editingItem?.description} placeholder="Description" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
+                </>
+              )}
 
-      {/* --- MODAL: REVIEW --- */}
-      {showReviewModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto">
-          <div className="bg-white rounded-[3rem] w-full max-w-xl p-10 relative my-8">
-            <button onClick={() => setShowReviewModal(false)} className="absolute top-8 right-8 text-2xl opacity-40 hover:opacity-100">&times;</button>
-            <h2 className="brush-font text-4xl mb-8 text-[#3d2b1f]">{editingReview ? 'Edit Review' : 'Add Review'}</h2>
-            <form onSubmit={handleSaveReview} className="space-y-6">
-              <div className="flex flex-col items-center">
-                <div onClick={() => fileInputRef.current?.click()} className="w-32 h-32 rounded-full border-4 border-dashed border-[#3d2b1f]/10 bg-gray-50 flex items-center justify-center overflow-hidden cursor-pointer mb-2">
-                  {previewImage || editingReview?.image ? <img src={previewImage || editingReview?.image} className="w-full h-full object-cover" /> : <p className="text-[8px] font-black uppercase opacity-30">Photo</p>}
-                  <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleImageUpload} />
-                </div>
-                <p className="text-[9px] font-bold uppercase opacity-40 tracking-widest">Customer Avatar</p>
-              </div>
+              {modalType === 'event' && (
+                <>
+                  <input required name="title" defaultValue={editingItem?.title} placeholder="Event Title" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <input required name="date" defaultValue={editingItem?.date} type="date" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <textarea required name="description" defaultValue={editingItem?.description} placeholder="Description" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
+                </>
+              )}
+
+              {modalType === 'gallery' && (
+                <>
+                  <input required name="caption" defaultValue={editingItem?.caption} placeholder="Caption" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <select name="category" defaultValue={editingItem?.category} className="w-full p-4 border rounded-xl font-bold bg-white">
+                    {dynamicGalleryCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </>
+              )}
+
+              {modalType === 'review' && (
+                <>
+                  <input required name="name" defaultValue={editingItem?.name} placeholder="Guest Name" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <input required name="rating" defaultValue={editingItem?.rating} type="number" min="1" max="5" placeholder="Rating (1-5)" className="w-full p-4 border rounded-xl font-bold bg-white" />
+                  <textarea required name="comment" defaultValue={editingItem?.comment} placeholder="Guest Comment" className="w-full p-4 border rounded-xl h-24 font-bold bg-white" />
+                </>
+              )}
               
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="md:col-span-2">
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Customer Name</label>
-                  <input required name="name" defaultValue={editingReview?.name} className="w-full p-3 border rounded-xl bg-gray-50" placeholder="Maria Santos" />
+              {modalType !== 'category' && (
+                <div className="border-2 border-dashed border-gray-200 rounded-2xl p-8 text-center relative hover:border-[#facc15] transition-colors group bg-white">
+                  {previewImage ? (
+                    <div className="relative">
+                      <img src={previewImage} className="w-full h-48 object-cover rounded-xl mb-4" />
+                      <button type="button" onClick={() => { setPreviewImage(null); setSelectedFile(null); }} className="absolute top-2 right-2 bg-red-500 text-white w-8 h-8 rounded-full shadow-lg">×</button>
+                    </div>
+                  ) : (
+                    <div className="py-8 opacity-40 group-hover:opacity-100 transition-opacity">
+                      <p className="text-3xl mb-2">📸</p>
+                      <p className="text-[10px] font-black uppercase tracking-widest">Tap to upload photo</p>
+                    </div>
+                  )}
+                  <input type="file" ref={fileInputRef} onChange={handleFileChange} className="hidden" accept="image/*" />
+                  {!previewImage && (
+                    <button type="button" onClick={() => fileInputRef.current?.click()} className="absolute inset-0 w-full h-full cursor-pointer opacity-0">Choose File</button>
+                  )}
                 </div>
-                <div>
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Date</label>
-                  <input type="date" name="date" defaultValue={editingReview?.date || new Date().toISOString().split('T')[0]} className="w-full p-3 border rounded-xl bg-gray-50" />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Rating</label>
-                  <div className="flex space-x-2 p-2">
-                    {[1, 2, 3, 4, 5].map(star => (
-                      <button key={star} type="button" onClick={() => setReviewRating(star)} className={`text-2xl ${star <= reviewRating ? 'text-[#facc15]' : 'text-gray-200'}`}>★</button>
-                    ))}
-                  </div>
-                </div>
-                <div className="md:col-span-2">
-                  <label className="text-[10px] font-black uppercase opacity-40 mb-1 block">Comment / Short Quote</label>
-                  <textarea required name="comment" defaultValue={editingReview?.comment} className="w-full p-3 border rounded-xl bg-gray-50 h-32" placeholder="Tell us about the food and experience..." />
-                </div>
+              )}
+
+              <div className="flex space-x-4 pt-6">
+                <button type="button" onClick={() => setModalType(null)} className="flex-grow py-4 border-2 border-[#3d2b1f]/10 rounded-2xl font-bold opacity-60">Cancel</button>
+                <button type="submit" disabled={isSaving} className="flex-grow py-4 bg-[#3d2b1f] text-white rounded-2xl font-bold shadow-xl active:scale-95 transition-all">
+                  {isSaving ? 'Synchronizing...' : 'Save Changes'}
+                </button>
               </div>
-              <button type="submit" className="w-full bg-[#facc15] text-[#3d2b1f] py-4 rounded-2xl font-bold hover:opacity-90 shadow-lg">Save Testimonial</button>
             </form>
           </div>
         </div>
